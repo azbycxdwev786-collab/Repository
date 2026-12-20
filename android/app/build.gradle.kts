@@ -11,13 +11,13 @@ android {
         applicationId = "com.dubox.player"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
         buildConfigField(
             "String",
             "DUBOX_WEB_URL",
-            "\"https://ais-pre-w6im5esxiszj32bbdubpnn-294954304397.asia-northeast1.run.app\""
+            "\"https://dubox-player.ai.studio\""
         )
     }
 
