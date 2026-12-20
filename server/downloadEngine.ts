@@ -4,6 +4,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { resolveFfmpegBin, resolveFfprobeBin } from "./mediaBins.ts";
 
 export type DownloadEngineKind = "aria2" | "http-multi" | "hls-stream" | "dash-stream";
 
@@ -298,7 +299,7 @@ export async function verifyMediaIntegrity(filePath: string): Promise<MediaInteg
 
   const ffprobeOut = await new Promise<{ code: number; stdout: string; stderr: string }>(
     (resolve) => {
-      const proc = spawn("ffprobe", [
+      const proc = spawn(resolveFfprobeBin(), [
         "-v",
         "error",
         "-show_entries",
@@ -702,7 +703,7 @@ export async function runStreamAwareDownload(job: UrlDownloadJob): Promise<void>
 
   const runOnce = (cmdArgs: string[]) =>
     new Promise<{ code: number; stderr: string }>((resolve) => {
-      const proc = spawn("ffmpeg", cmdArgs, { shell: false });
+      const proc = spawn(resolveFfmpegBin(), cmdArgs, { shell: false });
       job.proc = proc;
       let stderr = "";
       let durSec = 0;

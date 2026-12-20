@@ -34,6 +34,7 @@ import {
   buildNaturalConversationalBlock,
   normalizeConversationalTextForTts,
 } from "./server/naturalDubEngine.ts";
+import { getMediaBinStatus, resolveFfmpegBin } from "./server/mediaBins.ts";
 import {
   cleanupUrlDownloadDir,
   createUrlDownloadDir,
@@ -473,7 +474,7 @@ function runFfmpeg(
   onStderrChunk?: (chunk: string) => void
 ): Promise<{ code: number; stderr: string }> {
   return new Promise((resolve) => {
-    const proc = spawn("ffmpeg", args);
+    const proc = spawn(resolveFfmpegBin(), args);
     let stderr = "";
     proc.stderr.on("data", (d) => {
       const s = d.toString();
@@ -5350,10 +5351,14 @@ async function startServer() {
   // Health & App Config
   app.get("/api/health", (_req, res) => {
     const clients = getAiClients();
+    const bins = getMediaBinStatus();
     res.json({
       ok: true,
       geminiConfigured: Boolean(clients),
       naturalDubEngine: NATURAL_ENGINE_NAME,
+      ffmpegAvailable: bins.ffmpegAvailable,
+      ffprobeAvailable: bins.ffprobeAvailable,
+      ffmpegSource: bins.ffmpegSource,
       appUrl: process.env.APP_URL || "",
     });
   });

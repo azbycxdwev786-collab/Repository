@@ -217,7 +217,8 @@ class DuboxAndroidBridge(private val context: Context) {
             )
         }
         try {
-            context.contentResolver.query(uri, projection, null, null, null)?.use { c ->
+            val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+            context.contentResolver.query(uri, projection, null, null, sortOrder)?.use { c ->
                 val idIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                 val nameIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
                 val sizeIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
@@ -225,17 +226,21 @@ class DuboxAndroidBridge(private val context: Context) {
                 val dataIdx = c.getColumnIndex(MediaStore.MediaColumns.DATA)
                 val durIdx = if (isVideo) c.getColumnIndex(MediaStore.Video.Media.DURATION) else -1
                 var count = 0
-                while (c.moveToNext() && count < 300) {
+                val typeParam = if (isVideo) "video" else "image"
+                while (c.moveToNext() && count < 2000) {
                     val id = c.getLong(idIdx)
-                    val itemUri = ContentUris.withAppendedId(uri, id)
+                    val path = if (dataIdx >= 0) (c.getString(dataIdx) ?: "") else ""
+                    if (path.contains("/.dubox_vault/")) continue
+                    val sizeBytes = c.getLong(sizeIdx)
+                    if (sizeBytes <= 0L) continue
                     val o = JSONObject()
                     o.put("mediaStoreId", id)
-                    o.put("path", if (dataIdx >= 0) (c.getString(dataIdx) ?: "") else "")
+                    o.put("path", path)
                     o.put("fileName", c.getString(nameIdx) ?: "media")
-                    o.put("sizeBytes", c.getLong(sizeIdx))
+                    o.put("sizeBytes", sizeBytes)
                     if (durIdx >= 0) o.put("durationSec", c.getLong(durIdx) / 1000.0)
                     o.put("mimeType", c.getString(mimeIdx) ?: (if (isVideo) "video/mp4" else "image/jpeg"))
-                    o.put("streamUrl", itemUri.toString())
+                    o.put("streamUrl", "https://dubox-local.android/media?id=$id&type=$typeParam")
                     arr.put(o)
                     count++
                 }

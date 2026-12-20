@@ -928,6 +928,20 @@ export default function App() {
   useEffect(() => {
     void syncSavedGalleryHandles(false);
     void syncNativeAndroidGallery();
+    const onNativePermGranted = () => {
+      void syncNativeAndroidGallery();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void syncNativeAndroidGallery();
+      }
+    };
+    window.addEventListener("dubox-gallery-permission-granted", onNativePermGranted);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("dubox-gallery-permission-granted", onNativePermGranted);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [syncSavedGalleryHandles, syncNativeAndroidGallery]);
 
   const handleGrantDirectoryAccess = async () => {

@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.DownloadManager
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,14 +12,17 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.MediaStore
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
+import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -26,6 +30,10 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
+import java.net.URLDecoder
 
 class MainActivity : AppCompatActivity() {
 
@@ -53,7 +61,16 @@ class MainActivity : AppCompatActivity() {
 
     private val permissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { /* handled gracefully */ }
+    ) {
+        if (this::webView.isInitialized) {
+            webView.post {
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new Event('dubox-gallery-permission-granted'));",
+                    null
+                )
+            }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -80,17 +97,29 @@ class MainActivity : AppCompatActivity() {
             allowContentAccess = true
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            cacheMode = WebSettings.LOAD_DEFAULT
+            cacheMode = WebSettings.LOAD_NO_CACHE
             useWideViewPort = true
             loadWithOverviewMode = true
             builtInZoomControls = false
             displayZoomControls = false
-            userAgentString = "$userAgentString DuboxPlayerAndroid/1.0"
+            userAgentString = "$userAgentString DuboxPlayerAndroid/1.3"
         }
+        webView.clearCache(false)
 
         webView.addJavascriptInterface(DuboxAndroidBridge(this), "DuboxAndroidLocker")
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val url = request?.url ?: return super.shouldInterceptRequest(view, request)
+                if (url.host == "dubox-local.android" && url.path == "/media") {
+                    return serveLocalMediaRequest(url, request)
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -106,6 +135,14 @@ class MainActivity : AppCompatActivity() {
                     }
                     true
                 }
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                view?.evaluateJavascript(
+                    "window.dispatchEvent(new Event('dubox-gallery-permission-granted'));",
+                    null
+                )
             }
         }
 
@@ -205,5 +242,119 @@ class MainActivity : AppCompatActivity() {
             webView.destroy()
         }
         super.onDestroy()
+    }
+
+    private fun serveLocalMediaRequest(
+        url: Uri,
+        request: WebResourceRequest
+    ): WebResourceResponse? {
+        return try {
+            val idParam = url.getQueryParameter("id")?.toLongOrNull()
+            val typeParam = url.getQueryParameter("type") ?: "video"
+            val pathParam = url.getQueryParameter("path")
+            val rangeHeader = request.requestHeaders?.entries
+                ?.firstOrNull { it.key.equals("Range", ignoreCase = true) }?.value
+
+            var mime: String
+            var totalLen: Long
+            var stream: InputStream
+
+            if (idParam != null) {
+                val baseUri = if (typeParam == "image") {
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                } else {
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                }
+                val contentUri = ContentUris.withAppendedId(baseUri, idParam)
+                mime = contentResolver.getType(contentUri)
+                    ?: if (typeParam == "image") "image/jpeg" else "video/mp4"
+                val afd = contentResolver.openAssetFileDescriptor(contentUri, "r") ?: return null
+                totalLen = afd.length
+                val rawIn = afd.createInputStream()
+                if (totalLen <= 0L) {
+                    val headers = mapOf(
+                        "Access-Control-Allow-Origin" to "*",
+                        "Accept-Ranges" to "bytes"
+                    )
+                    return WebResourceResponse(mime, "UTF-8", 200, "OK", headers, rawIn)
+                }
+                stream = rawIn
+            } else if (!pathParam.isNullOrBlank()) {
+                val filePath = URLDecoder.decode(pathParam, "UTF-8")
+                val file = File(filePath)
+                if (!file.exists() || !file.canRead()) return null
+                val ext = file.extension.lowercase()
+                mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                    ?: if (ext in listOf("jpg", "jpeg", "png", "webp")) "image/jpeg" else "video/mp4"
+                totalLen = file.length()
+                stream = FileInputStream(file)
+            } else {
+                return null
+            }
+
+            if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                val spec = rangeHeader.removePrefix("bytes=").substringBefore(",").trim()
+                val startStr = spec.substringBefore("-")
+                val endStr = spec.substringAfter("-", "")
+                val start = startStr.toLongOrNull() ?: 0L
+                val end = if (endStr.isNotEmpty()) {
+                    (endStr.toLongOrNull() ?: (totalLen - 1)).coerceAtMost(totalLen - 1)
+                } else {
+                    totalLen - 1
+                }
+                if (start in 0..end && start < totalLen) {
+                    var remainingToSkip = start
+                    while (remainingToSkip > 0) {
+                        val skipped = stream.skip(remainingToSkip)
+                        if (skipped <= 0) break
+                        remainingToSkip -= skipped
+                    }
+                    val contentLen = end - start + 1
+                    val bounded = BoundedInputStream(stream, contentLen)
+                    val headers = mapOf(
+                        "Access-Control-Allow-Origin" to "*",
+                        "Access-Control-Expose-Headers" to "Content-Length, Content-Range, Accept-Ranges",
+                        "Accept-Ranges" to "bytes",
+                        "Content-Range" to "bytes $start-$end/$totalLen",
+                        "Content-Length" to contentLen.toString()
+                    )
+                    return WebResourceResponse(mime, "UTF-8", 206, "Partial Content", headers, bounded)
+                }
+            }
+
+            val headers = mapOf(
+                "Access-Control-Allow-Origin" to "*",
+                "Access-Control-Expose-Headers" to "Content-Length, Content-Range, Accept-Ranges",
+                "Accept-Ranges" to "bytes",
+                "Content-Length" to totalLen.toString()
+            )
+            WebResourceResponse(mime, "UTF-8", 200, "OK", headers, stream)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private class BoundedInputStream(
+        private val delegate: InputStream,
+        private var remaining: Long
+    ) : InputStream() {
+        override fun read(): Int {
+            if (remaining <= 0) return -1
+            val b = delegate.read()
+            if (b >= 0) remaining--
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (remaining <= 0) return -1
+            val toRead = len.toLong().coerceAtMost(remaining).toInt()
+            val n = delegate.read(b, off, toRead)
+            if (n > 0) remaining -= n
+            return n
+        }
+
+        override fun close() {
+            delegate.close()
+        }
     }
 }
