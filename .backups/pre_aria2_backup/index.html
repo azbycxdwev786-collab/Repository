@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en" class="dark" style="background-color:#0B0D12;color:#F1F5F9;">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Dubox Player — AI Multi-Language Video Player</title>
+    <meta name="description" content="Watch any gallery video in 160+ world and regional languages with character-distinct AI voice dubbing, gesture playback controls, and offline private vault." />
+    <meta property="og:title" content="Dubox Player — AI Multi-Language Video Player" />
+    <meta property="og:description" content="Watch any gallery video in 160+ world and regional languages with character-distinct AI voice dubbing, gesture playback controls, and offline private vault." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#0B0D12" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="DuboxPlayer" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Arabic:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+    />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+Arabic:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
+  </head>
+  <body
+    class="bg-[#0B0D12] text-slate-100 antialiased selection:bg-[#00D26A]/30 selection:text-white"
+    style="background-color:#0B0D12;color:#F1F5F9;margin:0;min-height:100vh;"
+  >
+    <div id="root">
+      <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#0B0D12;color:#F1F5F9;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center;">
+        <div style="width:44px;height:44px;border-radius:12px;background:#00D26A;color:#07140D;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:20px;">D</div>
+        <div style="font-size:15px;font-weight:600;letter-spacing:-0.01em;">Dubox Player</div>
+        <div id="dubox-boot-hint" style="font-size:12px;color:#94A3B8;">Loading studio player...</div>
+        <button
+          id="dubox-boot-reload"
+          type="button"
+          onclick="window.location.reload()"
+          style="display:none;margin-top:8px;padding:10px 18px;border-radius:10px;border:none;background:#00D26A;color:#07140D;font-weight:700;font-size:13px;cursor:pointer;"
+        >
+          Reload App
+        </button>
+      </div>
+    </div>
+    <script>
+      setTimeout(function () {
+        var btn = document.getElementById('dubox-boot-reload');
+        var hint = document.getElementById('dubox-boot-hint');
+        if (btn && hint) {
+          hint.textContent = 'Taking longer than expected. Tap below to refresh:';
+          btn.style.display = 'inline-block';
+        }
+      }, 9000);
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

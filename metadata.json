@@ -1,0 +1,6 @@
+{
+  "name": "Dubox Player",
+  "description": "AI-powered multi-language video player with character-distinct voice dubbing, gesture playback controls, private offline vault, and admin monetization console.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

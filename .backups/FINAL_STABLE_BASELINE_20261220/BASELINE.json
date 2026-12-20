@@ -1,0 +1,8 @@
+{
+  "version": "1.0.0-stable",
+  "label": "FINAL_STABLE_BASELINE_20261220",
+  "frozen": true,
+  "createdAt": "2026-12-20T17:43:48Z",
+  "fileCount": 104,
+  "notes": "Complete verified snapshot of Dubox Player before Android APK release."
+}

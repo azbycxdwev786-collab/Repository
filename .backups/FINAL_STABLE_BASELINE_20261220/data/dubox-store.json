@@ -1,0 +1,144 @@
+{
+  "adminConfig": {
+    "appName": "Dubox Player",
+    "adsEnabled": true,
+    "adMobAutoServe": true,
+    "adMobAppId": "ca-app-pub-xxxxxxxxxxxxxxxx~yyyyyyyyyy",
+    "adPlacements": {
+      "appOpen": {
+        "enabled": true,
+        "label": "App Open Ad",
+        "description": "Shows a brief sponsor screen when users launch Dubox Player.",
+        "frequency": "1 per session"
+      },
+      "dubbingStart": {
+        "enabled": true,
+        "label": "Language Download / Dubbing Ad",
+        "description": "Pre-roll ad triggered when user initiates AI voice dubbing download.",
+        "frequency": "Every dubbing request"
+      },
+      "videoCut": {
+        "enabled": true,
+        "label": "Video Trim & MP3 Export Ad",
+        "description": "Shows when user cuts a clip or converts video to MP3.",
+        "frequency": "On export"
+      },
+      "inPlayerBanner": {
+        "enabled": true,
+        "label": "In-Player Corner Banner",
+        "description": "Non-intrusive top-right sponsor banner inside the video player.",
+        "frequency": "During playback"
+      },
+      "offlineDubbedAd": {
+        "enabled": true,
+        "label": "Offline Dubbed Playback Ad",
+        "description": "Cached local ad displayed before offline playback of dubbed videos.",
+        "frequency": "Offline dubbed start"
+      },
+      "originalMinimalAds": {
+        "enabled": true,
+        "label": "Minimal Ads on Original Local Videos",
+        "description": "Keeps original un-dubbed gallery playback light so users enjoy the player.",
+        "frequency": "Banner only"
+      }
+    },
+    "easypaisa": {
+      "enabled": true,
+      "number": "0345-0000000",
+      "accountTitle": "Dubox Player Official"
+    },
+    "jazzcash": {
+      "enabled": true,
+      "number": "0300-0000000",
+      "accountTitle": "Dubox Player Official"
+    },
+    "bankAccount": {
+      "enabled": false,
+      "bankName": "",
+      "accountNumber": "",
+      "iban": "",
+      "accountTitle": "",
+      "raastId": ""
+    },
+    "defaultRegionalMode": "paid",
+    "defaultRegionalAdsRequired": 3,
+    "defaultRegionalPricePkr": 10,
+    "defaultNationalPricePkr": 0,
+    "languageOverrides": {},
+    "offlineAdHeadline": "Dubox Cloud Vault — Unlimited Offline Language Packs",
+    "offlineAdCta": "Explore"
+  },
+  "analytics": {
+    "totalAppSessions": 3,
+    "totalDubDownloads": 12,
+    "totalRevenuePkr": 0,
+    "languageStats": {
+      "zh": {
+        "languageCode": "zh",
+        "languageName": "Chinese (Mandarin)",
+        "count": 1,
+        "revenuePkr": 0,
+        "lastDownloadedAt": "2026-12-10T04:41:14.303Z"
+      },
+      "hi": {
+        "languageCode": "hi",
+        "languageName": "Hindi",
+        "count": 4,
+        "revenuePkr": 0,
+        "lastDownloadedAt": "2026-12-15T05:21:23.790Z"
+      },
+      "ar": {
+        "languageCode": "ar",
+        "languageName": "Arabic",
+        "count": 1,
+        "revenuePkr": 0,
+        "lastDownloadedAt": "2026-12-10T04:41:32.725Z"
+      },
+      "el": {
+        "languageCode": "el",
+        "languageName": "Greek",
+        "count": 1,
+        "revenuePkr": 0,
+        "lastDownloadedAt": "2026-12-15T01:19:44.779Z"
+      },
+      "ne": {
+        "languageCode": "ne",
+        "languageName": "Nepali",
+        "count": 1,
+        "revenuePkr": 0,
+        "lastDownloadedAt": "2026-12-15T01:20:01.835Z"
+      },
+      "fa": {
+        "languageCode": "fa",
+        "languageName": "Persian (Farsi)",
+        "count": 1,
+        "revenuePkr": 0,
+        "lastDownloadedAt": "2026-12-15T01:20:22.026Z"
+      },
+      "prs": {
+        "languageCode": "prs",
+        "languageName": "Dari",
+        "count": 1,
+        "revenuePkr": 0,
+        "lastDownloadedAt": "2026-12-15T01:22:07.998Z"
+      },
+      "en": {
+        "languageCode": "en",
+        "languageName": "English",
+        "count": 1,
+        "revenuePkr": 0,
+        "lastDownloadedAt": "2026-12-15T01:23:53.170Z"
+      },
+      "ur": {
+        "languageCode": "ur",
+        "languageName": "Urdu",
+        "count": 1,
+        "revenuePkr": 0,
+        "lastDownloadedAt": "2026-12-15T05:19:35.162Z"
+      }
+    }
+  },
+  "payments": [],
+  "verifiedCredits": [],
+  "issues": []
+}
