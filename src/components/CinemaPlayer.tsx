@@ -42,6 +42,11 @@ import {
 } from "lucide-react";
 import { formatDuration } from "../lib/vault";
 import { getSharedAudioContext, SILENT_WAV_DATA_URI } from "../lib/audioUnlock";
+import {
+  extractNativeMediaStoreId,
+  getAndroidBridge,
+  isNativeAndroidApk,
+} from "../lib/androidBridge";
 import type {
   ActiveConvertJob,
   AdminConfig,
@@ -1972,7 +1977,16 @@ export function CinemaPlayer({
             setIsBuffering(false);
             // Ignore harmless abort errors when closing/switching videos or restarting after repair
             if (err?.code === 1 || repairPromiseRef.current) return;
-            // Automatically convert ANY unsupported codec / HEVC / MKV / AVI / 3GP / MP3 / Code 3 / Code 4 into universal MP4!
+            // Never auto-upload/convert phone gallery videos over the internet ("Turbo Boost MP4").
+            const isNativeGalleryVideo =
+              video.id.startsWith("natvid_") || Boolean(video.nativeStreamUrl);
+            if (isNativeGalleryVideo) {
+              setVideoErrorMsg(
+                "یہ ویڈیو اس پلیئر کے اندر لوڈ نہیں ہو سکی۔ 'موبائل پلیئر میں چلائیں' یا 'دوبارہ چلائیں' دبائیں۔"
+              );
+              return;
+            }
+            // Automatically convert unsupported web-imported codec into universal MP4!
             triggerAutoUniversalConvert("full");
           }}
           onEnded={handleVideoEnded}
@@ -2059,6 +2073,21 @@ export function CinemaPlayer({
                 >
                   دوبارہ چلائیں (Retry)
                 </button>
+                {isNativeAndroidApk() && (video.id.startsWith("natvid_") || video.nativeOriginalPath) && (
+                  <button
+                    onClick={() => {
+                      const bridge = getAndroidBridge();
+                      bridge?.playNativeVideo?.(
+                        extractNativeMediaStoreId(video.id),
+                        video.nativeOriginalPath || "",
+                        video.mimeType || "video/*"
+                      );
+                    }}
+                    className="px-4 py-2 rounded-xl bg-[#00D26A] text-[#07140D] font-bold text-xs cursor-pointer"
+                  >
+                    موبائل پلیئر میں چلائیں
+                  </button>
+                )}
                 <button
                   onClick={() => {
                     if (repairPromiseRef.current) return;

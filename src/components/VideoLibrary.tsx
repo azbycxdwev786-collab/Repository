@@ -26,6 +26,7 @@ import {
   Upload,
 } from "lucide-react";
 import { formatBytes, formatDuration } from "../lib/vault";
+import { buildNativeThumbUrl, healNativeMediaUrl, isNativeAndroidApk } from "../lib/androidBridge";
 import type {
   ActiveConvertJob,
   ActiveDubJob,
@@ -120,6 +121,7 @@ export function VideoLibrary({
   const [pinError, setPinError] = useState("");
   const [convertingId, setConvertingId] = useState<string | null>(null);
   const [convertingMp4Id, setConvertingMp4Id] = useState<string | null>(null);
+  const [brokenThumbIds, setBrokenThumbIds] = useState<Set<string>>(() => new Set());
 
   const [dismissedGalleryBanner, setDismissedGalleryBanner] = useState<boolean>(() => {
     try {
@@ -144,6 +146,10 @@ export function VideoLibrary({
 
   const triggerAllowGallery = async () => {
     dismissGalleryOnboarding();
+    if (isNativeAndroidApk()) {
+      await onSyncSavedGallery();
+      return;
+    }
     const inTopFrame = (() => {
       try {
         return window.self === window.top;
@@ -165,12 +171,7 @@ export function VideoLibrary({
     fileInputRef.current?.click();
   };
 
-  const totalStorageBytes = useMemo(
-    () =>
-      videos.reduce((sum, v) => sum + v.sizeBytes, 0) +
-      dubbedTracks.reduce((sum, t) => sum + t.sizeBytes, 0),
-    [videos, dubbedTracks]
-  );
+  const inNativeApk = isNativeAndroidApk();
 
   const tracksByVideo = useMemo(() => {
     const map = new Map<string, DubbedTrack[]>();
@@ -318,9 +319,6 @@ export function VideoLibrary({
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="text-xs text-slate-400 font-mono-tabular mr-1">
-            Vault: {formatBytes(totalStorageBytes)}
-          </span>
           <button
             onClick={handleSortCycle}
             title={`Sort: ${sortBy}`}
@@ -587,6 +585,8 @@ export function VideoLibrary({
         ) : (
           <EmptyGalleryPrompt
             isPrivacy={subTab === "privacy"}
+            inNativeApk={inNativeApk}
+            galleryPermissionGranted={galleryPermissionGranted}
             onPickFiles={() => fileInputRef.current?.click()}
             onPickAllFormats={() => allFilesInputRef.current?.click()}
             onGrantFolder={triggerAllowGallery}
@@ -639,20 +639,40 @@ export function VideoLibrary({
                         : "w-36 sm:w-44 aspect-video rounded-xl"
                     }`}
                   >
-                    {video.thumbnailDataUrl ? (
-                      <img
-                        src={video.thumbnailDataUrl}
-                        alt={video.title}
-                        loading="lazy"
-                        decoding="async"
-                        className="w-full h-full object-cover"
-                        referrerPolicy="no-referrer"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center bg-slate-900 text-slate-500">
-                        <Film className="w-7 h-7" />
-                      </div>
-                    )}
+                    {(() => {
+                      const rawThumb =
+                        video.thumbnailDataUrl ||
+                        (inNativeApk ? buildNativeThumbUrl(video.id, "video") || "" : "");
+                      const thumbSrc =
+                        rawThumb && !rawThumb.startsWith("data:")
+                          ? healNativeMediaUrl(video.id, rawThumb, "video") || rawThumb
+                          : rawThumb;
+                      if (thumbSrc && !brokenThumbIds.has(video.id)) {
+                        return (
+                          <img
+                            src={thumbSrc}
+                            alt={video.title}
+                            loading="lazy"
+                            decoding="async"
+                            onError={() => {
+                              setBrokenThumbIds((prev) => {
+                                if (prev.has(video.id)) return prev;
+                                const next = new Set(prev);
+                                next.add(video.id);
+                                return next;
+                              });
+                            }}
+                            className="w-full h-full object-cover"
+                            referrerPolicy="no-referrer"
+                          />
+                        );
+                      }
+                      return (
+                        <div className="w-full h-full flex items-center justify-center bg-slate-900 text-slate-500">
+                          <Film className="w-7 h-7" />
+                        </div>
+                      );
+                    })()}
                     <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/80 text-[11px] font-mono-tabular text-white flex items-center gap-1">
                       <Play className="w-2.5 h-2.5 fill-current" />
                       {formatDuration(video.durationSec)}
@@ -673,12 +693,26 @@ export function VideoLibrary({
                         <h3 className="text-sm font-semibold text-white truncate group-hover:text-[#00D26A] transition-colors">
                           {video.fileName}
                         </h3>
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400 mt-0.5 font-mono-tabular">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400 mt-1 font-mono-tabular">
                           <span>{video.resolutionLabel}</span>
-                          <span aria-hidden="true">·</span>
+                          <span aria-hidden="true">|</span>
                           <span>{formatBytes(video.sizeBytes)}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-sans text-slate-300">{video.folder}</span>
+                        </div>
+                        <div className="mt-1 flex items-center">
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.06] text-[11px] font-sans ${
+                              /whatsapp/i.test(video.folder)
+                                ? "text-[#00E676]"
+                                : /download/i.test(video.folder)
+                                ? "text-sky-300"
+                                : /camera|dcim/i.test(video.folder)
+                                ? "text-amber-300"
+                                : "text-slate-300"
+                            }`}
+                          >
+                            <Folder className="w-3 h-3 shrink-0" />
+                            <span className="truncate max-w-[140px]">{video.folder}</span>
+                          </span>
                         </div>
                       </button>
 
@@ -1028,11 +1062,15 @@ export function VideoLibrary({
 
 function EmptyGalleryPrompt({
   isPrivacy = false,
+  inNativeApk = false,
+  galleryPermissionGranted = false,
   onPickFiles,
   onPickAllFormats,
   onGrantFolder,
 }: {
   isPrivacy?: boolean;
+  inNativeApk?: boolean;
+  galleryPermissionGranted?: boolean;
   onPickFiles: () => void;
   onPickAllFormats?: () => void;
   onGrantFolder: () => void;
@@ -1046,39 +1084,70 @@ function EmptyGalleryPrompt({
         <h3 className="text-lg font-semibold text-white rtl-urdu">
           {isPrivacy
             ? "پرائیویسی فولڈر ابھی خالی ہے"
+            : inNativeApk && galleryPermissionGranted
+            ? "گیلری ریفریش کریں"
             : "اپنی گیلری کی ویڈیوز لوڈ کرنے کی اجازت دیں"}
         </h3>
         <p className="text-sm text-slate-300 leading-loose rtl-urdu">
           {isPrivacy
             ? "کسی بھی ویڈیو کے 3 نقطوں (⋮) والے مینو سے اسے پن لاک پرائیویسی فولڈر میں محفوظ کریں۔"
+            : inNativeApk && galleryPermissionGranted
+            ? "گیلری کی تمام ویڈیوز دوبارہ لوڈ کرنے کے لیے نیچے Refresh Gallery بٹن دبائیں۔ اگر آپ نے پہلے 'Select photos' چنا تھا تو سیٹنگز سے 'Allow all' کریں۔"
+            : inNativeApk
+            ? "نیچے سبز بٹن دبا کر گیلری کی اجازت (Allow all) دیں تاکہ موبائل کی ساری ویڈیوز خودکار لوڈ ہو جائیں۔"
             : "سبز بٹن دبا کر گیلری سے کوئی بھی ویڈیو (MP4, MKV, HEVC, 3GP, MP3 وغیرہ) چنیں۔ اگر کوئی خاص فارمیٹ گیلری میں نظر نہ آئے تو 'All Formats' دبائیں۔"}
         </p>
       </div>
       {!isPrivacy && (
         <div className="flex flex-wrap items-center justify-center gap-3">
-          <button
-            onClick={onPickFiles}
-            className="px-5 py-2.5 rounded-xl bg-[#00D26A] hover:bg-[#00e072] text-[#07140D] font-semibold text-sm flex items-center gap-2 cursor-pointer"
-          >
-            <Upload className="w-4 h-4" />
-            <span>Select Videos (ویڈیوز چنیں)</span>
-          </button>
-          {onPickAllFormats && (
-            <button
-              onClick={onPickAllFormats}
-              className="px-5 py-2.5 rounded-xl bg-[#0B0D12] hover:bg-white/5 border border-[#00D26A]/40 text-[#00D26A] font-semibold text-sm flex items-center gap-2 cursor-pointer"
-            >
-              <Film className="w-4 h-4" />
-              <span>All Formats (ہر فارمیٹ)</span>
-            </button>
+          {inNativeApk ? (
+            <>
+              <button
+                onClick={onGrantFolder}
+                className="px-5 py-2.5 rounded-xl bg-[#00D26A] hover:bg-[#00e072] text-[#07140D] font-semibold text-sm flex items-center gap-2 cursor-pointer"
+              >
+                <FolderPlus className="w-4 h-4" />
+                <span>
+                  {galleryPermissionGranted
+                    ? "Refresh Gallery (گیلری ریفریش)"
+                    : "Allow Gallery (گیلری اجازت)"}
+                </span>
+              </button>
+              <button
+                onClick={onPickFiles}
+                className="px-5 py-2.5 rounded-xl bg-[#0B0D12] hover:bg-white/5 border border-white/15 text-white font-medium text-sm flex items-center gap-2 cursor-pointer"
+              >
+                <Upload className="w-4 h-4 text-[#00D26A]" />
+                <span>Select Videos (ویڈیوز چنیں)</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                onClick={onPickFiles}
+                className="px-5 py-2.5 rounded-xl bg-[#00D26A] hover:bg-[#00e072] text-[#07140D] font-semibold text-sm flex items-center gap-2 cursor-pointer"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Select Videos (ویڈیوز چنیں)</span>
+              </button>
+              {onPickAllFormats && (
+                <button
+                  onClick={onPickAllFormats}
+                  className="px-5 py-2.5 rounded-xl bg-[#0B0D12] hover:bg-white/5 border border-[#00D26A]/40 text-[#00D26A] font-semibold text-sm flex items-center gap-2 cursor-pointer"
+                >
+                  <Film className="w-4 h-4" />
+                  <span>All Formats (ہر فارمیٹ)</span>
+                </button>
+              )}
+              <button
+                onClick={onGrantFolder}
+                className="px-5 py-2.5 rounded-xl bg-[#0B0D12] hover:bg-white/5 border border-white/15 text-white font-medium text-sm flex items-center gap-2 cursor-pointer"
+              >
+                <FolderPlus className="w-4 h-4 text-[#00D26A]" />
+                <span>Allow Gallery (گیلری اجازت)</span>
+              </button>
+            </>
           )}
-          <button
-            onClick={onGrantFolder}
-            className="px-5 py-2.5 rounded-xl bg-[#0B0D12] hover:bg-white/5 border border-white/15 text-white font-medium text-sm flex items-center gap-2 cursor-pointer"
-          >
-            <FolderPlus className="w-4 h-4 text-[#00D26A]" />
-            <span>Allow Gallery (گیلری اجازت)</span>
-          </button>
         </div>
       )}
     </div>

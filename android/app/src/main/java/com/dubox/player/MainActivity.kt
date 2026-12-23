@@ -44,6 +44,7 @@ import java.net.URLDecoder
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
+    private lateinit var localServer: LocalMediaServer
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
     private val fileChooserLauncher = registerForActivityResult(
@@ -90,6 +91,8 @@ class MainActivity : AppCompatActivity() {
         }
         setContentView(webView)
 
+        localServer = LocalMediaServer(this).apply { start() }
+
         requestRuntimePermissionsIfNeeded()
 
         CookieManager.getInstance().setAcceptCookie(true)
@@ -102,17 +105,24 @@ class MainActivity : AppCompatActivity() {
             allowFileAccess = true
             allowContentAccess = true
             mediaPlaybackRequiresUserGesture = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             cacheMode = WebSettings.LOAD_NO_CACHE
             useWideViewPort = true
             loadWithOverviewMode = true
             builtInZoomControls = false
             displayZoomControls = false
-            userAgentString = "$userAgentString DuboxPlayerAndroid/1.4"
+            userAgentString = "$userAgentString DuboxPlayerAndroid/1.5"
         }
         webView.clearCache(false)
 
-        webView.addJavascriptInterface(DuboxAndroidBridge(this), "DuboxAndroidLocker")
+        webView.addJavascriptInterface(
+            DuboxAndroidBridge(this, localServer) {
+                runOnUiThread {
+                    requestRuntimePermissionsInteractive()
+                }
+            },
+            "DuboxAndroidLocker"
+        )
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
@@ -210,32 +220,90 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl(BuildConfig.DUBOX_WEB_URL)
     }
 
-    private fun requestRuntimePermissionsIfNeeded() {
-        val needed = mutableListOf<String>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            listOf(
+    private fun requiredMediaPermissions(): List<String> {
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> listOf(
                 Manifest.permission.READ_MEDIA_VIDEO,
                 Manifest.permission.READ_MEDIA_IMAGES,
                 Manifest.permission.READ_MEDIA_AUDIO,
-                Manifest.permission.POST_NOTIFICATIONS,
-                Manifest.permission.RECORD_AUDIO
-            ).forEach { perm ->
-                if (ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED) {
-                    needed.add(perm)
-                }
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+            )
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> listOf(
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_AUDIO
+            )
+            else -> listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    private fun requestRuntimePermissionsIfNeeded() {
+        val needed = mutableListOf<String>()
+        needed.addAll(requiredMediaPermissions())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        needed.add(Manifest.permission.RECORD_AUDIO)
+
+        val missing = needed.filter { perm ->
+            ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            permissionsLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    private fun requestRuntimePermissionsInteractive() {
+        val missing = requiredMediaPermissions().filter { perm ->
+            ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            if (this::webView.isInitialized) {
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new Event('dubox-gallery-permission-granted'));",
+                    null
+                )
             }
+            return
+        }
+        val canPrompt = missing.any { perm -> shouldShowRequestPermissionRationale(perm) }
+        val requestedBefore = getSharedPreferences("dubox_locker_prefs", Context.MODE_PRIVATE)
+            .getBoolean("asked_media_perms", false)
+        getSharedPreferences("dubox_locker_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("asked_media_perms", true)
+            .apply()
+
+        if (!requestedBefore || canPrompt) {
+            permissionsLauncher.launch(missing.toTypedArray())
         } else {
-            listOf(
-                Manifest.permission.READ_EXTERNAL_STORAGE,
-                Manifest.permission.RECORD_AUDIO
-            ).forEach { perm ->
-                if (ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED) {
-                    needed.add(perm)
-                }
+            // User previously chose "Don't ask again" — open app permissions settings directly
+            try {
+                val intent = Intent(
+                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+                Toast.makeText(
+                    this,
+                    "Permissions -> Photos and videos -> Allow all",
+                    Toast.LENGTH_LONG
+                ).show()
+            } catch (_: Exception) {
+                permissionsLauncher.launch(missing.toTypedArray())
             }
         }
-        if (needed.isNotEmpty()) {
-            permissionsLauncher.launch(needed.toTypedArray())
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (this::webView.isInitialized) {
+            webView.post {
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new Event('dubox-gallery-permission-granted'));",
+                    null
+                )
+            }
         }
     }
 
@@ -249,6 +317,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (this::localServer.isInitialized) {
+            localServer.stop()
+        }
         if (this::webView.isInitialized) {
             webView.destroy()
         }
@@ -287,7 +358,7 @@ class MainActivity : AppCompatActivity() {
                         "Access-Control-Allow-Origin" to "*",
                         "Accept-Ranges" to "bytes"
                     )
-                    return WebResourceResponse(mime, "UTF-8", 200, "OK", headers, rawIn)
+                    return WebResourceResponse(mime, null, 200, "OK", headers, rawIn)
                 }
                 stream = rawIn
             } else if (!pathParam.isNullOrBlank()) {
@@ -314,11 +385,17 @@ class MainActivity : AppCompatActivity() {
                     totalLen - 1
                 }
                 if (start in 0..end && start < totalLen) {
-                    var remainingToSkip = start
-                    while (remainingToSkip > 0) {
-                        val skipped = stream.skip(remainingToSkip)
-                        if (skipped <= 0) break
-                        remainingToSkip -= skipped
+                    if (stream is FileInputStream) {
+                        try {
+                            stream.channel.position(start)
+                        } catch (_: Exception) {
+                            var remainingToSkip = start
+                            while (remainingToSkip > 0) {
+                                val skipped = stream.skip(remainingToSkip)
+                                if (skipped <= 0) break
+                                remainingToSkip -= skipped
+                            }
+                        }
                     }
                     val contentLen = end - start + 1
                     val bounded = BoundedInputStream(stream, contentLen)
@@ -329,7 +406,7 @@ class MainActivity : AppCompatActivity() {
                         "Content-Range" to "bytes $start-$end/$totalLen",
                         "Content-Length" to contentLen.toString()
                     )
-                    return WebResourceResponse(mime, "UTF-8", 206, "Partial Content", headers, bounded)
+                    return WebResourceResponse(mime, null, 206, "Partial Content", headers, bounded)
                 }
             }
 
@@ -339,7 +416,7 @@ class MainActivity : AppCompatActivity() {
                 "Accept-Ranges" to "bytes",
                 "Content-Length" to totalLen.toString()
             )
-            WebResourceResponse(mime, "UTF-8", 200, "OK", headers, stream)
+            WebResourceResponse(mime, null, 200, "OK", headers, stream)
         } catch (_: Exception) {
             null
         }
@@ -386,71 +463,13 @@ class MainActivity : AppCompatActivity() {
         return try {
             val idParam = url.getQueryParameter("id")?.toLongOrNull() ?: return null
             val typeParam = url.getQueryParameter("type") ?: "video"
-            val baseUri = if (typeParam == "image") {
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            } else {
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-            }
-            val contentUri = ContentUris.withAppendedId(baseUri, idParam)
-
-            var bmp: Bitmap? = null
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                bmp = try {
-                    val sz = if (typeParam == "image") Size(256, 256) else Size(320, 180)
-                    contentResolver.loadThumbnail(contentUri, sz, null)
-                } catch (_: Exception) {
-                    null
-                }
-            }
-            if (bmp == null && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                @Suppress("DEPRECATION")
-                bmp = try {
-                    if (typeParam == "image") {
-                        MediaStore.Images.Thumbnails.getThumbnail(
-                            contentResolver,
-                            idParam,
-                            MediaStore.Images.Thumbnails.MINI_KIND,
-                            null
-                        )
-                    } else {
-                        MediaStore.Video.Thumbnails.getThumbnail(
-                            contentResolver,
-                            idParam,
-                            MediaStore.Video.Thumbnails.MINI_KIND,
-                            null
-                        )
-                    }
-                } catch (_: Exception) {
-                    null
-                }
-            }
-            if (bmp == null && typeParam == "video") {
-                val mmr = MediaMetadataRetriever()
-                bmp = try {
-                    mmr.setDataSource(this, contentUri)
-                    mmr.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        ?: mmr.frameAtTime
-                } catch (_: Exception) {
-                    null
-                } finally {
-                    try {
-                        mmr.release()
-                    } catch (_: Exception) {
-                        // ignore
-                    }
-                }
-            }
-            if (bmp == null) return null
-
-            val baos = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.JPEG, 72, baos)
-            val bytes = baos.toByteArray()
+            val bytes = localServer.getThumbnailBytes(idParam, typeParam) ?: return null
             val headers = mapOf(
                 "Access-Control-Allow-Origin" to "*",
                 "Cache-Control" to "public, max-age=86400",
                 "Content-Length" to bytes.size.toString()
             )
-            WebResourceResponse("image/jpeg", "UTF-8", 200, "OK", headers, ByteArrayInputStream(bytes))
+            WebResourceResponse("image/jpeg", null, 200, "OK", headers, ByteArrayInputStream(bytes))
         } catch (_: Exception) {
             null
         }

@@ -1,0 +1,115 @@
+name: Build & Release Dubox Full-Lock APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: write
+
+jobs:
+  build-fulllock-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Activate Full-Lock Manifest
+        run: |
+          cp android/app/src/main/AndroidManifest.fulllock.xml android/app/src/main/AndroidManifest.xml
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Locate Android SDK & Install Build Tools
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_DIR" ]; then
+            echo "ERROR: Android SDK not found at $SDK_DIR"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "sdk.dir=$SDK_DIR" > android/local.properties
+          SDKMANAGER=""
+          if command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          elif [ -d "$SDK_DIR/cmdline-tools" ]; then
+            SDKMANAGER="$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
+          fi
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-34" "build-tools;34.0.0" || true
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Build Unsigned Full-Lock Release APK
+        working-directory: android
+        run: gradle assembleRelease --no-daemon
+
+      - name: Sign & Verify Full-Lock APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASS }}
+        run: |
+          set -e
+          mkdir -p release-out
+          UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          SIGNED_APK="release-out/DuboxPlayer-FullLock.apk"
+          BT_DIR="$ANDROID_HOME/build-tools/34.0.0"
+          if [ ! -x "$BT_DIR/apksigner" ]; then
+            BT_DIR="$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)"
+          fi
+          APKSIGNER="$BT_DIR/apksigner"
+          ZIPALIGN="$BT_DIR/zipalign"
+
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > release.keystore
+            PASS="${KEYSTORE_PASS:-duboxpass}"
+            ALIAS="${KEY_ALIAS:-duboxkey}"
+            KPASS="${KEY_PASS:-$PASS}"
+          else
+            PASS="duboxrelease123"
+            ALIAS="duboxkey"
+            KPASS="duboxrelease123"
+            keytool -genkeypair -v -keystore release.keystore \
+              -alias "$ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$PASS" -keypass "$KPASS" \
+              -dname "CN=Dubox Player, OU=Mobile, O=Dubox, L=Lahore, S=Punjab, C=PK"
+          fi
+
+          "$ZIPALIGN" -f 4 "$UNSIGNED_APK" release-out/aligned.apk
+          "$APKSIGNER" sign \
+            --ks release.keystore \
+            --ks-key-alias "$ALIAS" \
+            --ks-pass "pass:$PASS" \
+            --key-pass "pass:$KPASS" \
+            --out "$SIGNED_APK" \
+            release-out/aligned.apk
+          "$APKSIGNER" verify --print-certs "$SIGNED_APK"
+          rm -f release-out/aligned.apk release.keystore
+          ls -lh "$SIGNED_APK"
+
+      - name: Upload Full-Lock APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DuboxPlayer-FullLock-APK
+          path: release-out/DuboxPlayer-FullLock.apk
+
+      - name: Attach Full-Lock APK to Latest Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Dubox Player Android APK (Latest)
+          files: release-out/DuboxPlayer-FullLock.apk
+          make_latest: "true"

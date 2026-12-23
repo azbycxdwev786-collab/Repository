@@ -16,9 +16,11 @@ import {
   X,
 } from "lucide-react";
 import {
+  buildNativeThumbUrl,
   getAndroidBridge,
   getAndroidPermissionStatus,
   getInstalledAndroidApps,
+  healNativeMediaUrl,
   isNativeAndroidApk,
   type NativeAndroidPermissionStatus,
   type NativeInstalledApp,
@@ -107,7 +109,9 @@ export function AppLockConsole({
 }: AppLockConsoleProps) {
   const [activeScope, setActiveScope] = useState<LockScope>("app");
   const [appSearch, setAppSearch] = useState("");
-  const [showUnlockedVideoPicker, setShowUnlockedVideoPicker] = useState(false);
+  const [videoLockTab, setVideoLockTab] = useState<"locked" | "gallery">("gallery");
+  const [pictureLockTab, setPictureLockTab] = useState<"locked" | "gallery">("gallery");
+  const [brokenThumbIds, setBrokenThumbIds] = useState<Set<string>>(() => new Set());
   const [previewPic, setPreviewPic] = useState<{ pic: VaultPicture; url: string } | null>(null);
   const [picThumbUrls, setPicThumbUrls] = useState<Record<string, string>>({});
   const [nativePerms, setNativePerms] = useState<NativeAndroidPermissionStatus>(() =>
@@ -157,7 +161,12 @@ export function AppLockConsole({
       const next: Record<string, string> = {};
       for (const p of pictures) {
         if (p.thumbnailDataUrl) {
-          next[p.id] = p.thumbnailDataUrl;
+          next[p.id] = p.thumbnailDataUrl.startsWith("data:")
+            ? p.thumbnailDataUrl
+            : healNativeMediaUrl(p.id, p.thumbnailDataUrl, "image") || p.thumbnailDataUrl;
+        } else if (hasNativeAndroidLocker && p.id.startsWith("natpic_")) {
+          const fallback = buildNativeThumbUrl(p.id, "image");
+          if (fallback) next[p.id] = fallback;
         } else {
           const blob = await getVaultPictureBlob(p.id).catch(() => null);
           if (blob && active) {
@@ -173,7 +182,7 @@ export function AppLockConsole({
       active = false;
       for (const u of urls) URL.revokeObjectURL(u);
     };
-  }, [pictures]);
+  }, [pictures, hasNativeAndroidLocker]);
 
   const handleSelectScope = (scope: LockScope) => {
     setActiveScope(scope);
@@ -191,8 +200,9 @@ export function AppLockConsole({
       setPreviewPic({ pic, url });
       return;
     }
-    if (pic.nativeStreamUrl) {
-      setPreviewPic({ pic, url: pic.nativeStreamUrl });
+    const healed = healNativeMediaUrl(pic.id, pic.nativeStreamUrl, "image");
+    if (healed) {
+      setPreviewPic({ pic, url: healed });
     }
   };
 
@@ -366,9 +376,11 @@ export function AppLockConsole({
           {activeScope === "app" && (
             <div className="space-y-3">
               {hasNativeAndroidLocker &&
-                (!nativePerms.usageAccess || !nativePerms.overlay || !nativePerms.allFiles) && (
+                ((nativePerms.supportsUsageAccess && !nativePerms.usageAccess) ||
+                  (nativePerms.supportsOverlay && !nativePerms.overlay) ||
+                  (nativePerms.supportsAllFiles && !nativePerms.allFiles)) && (
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    {!nativePerms.usageAccess && (
+                    {nativePerms.supportsUsageAccess && !nativePerms.usageAccess && (
                       <button
                         type="button"
                         onClick={() => getAndroidBridge()?.requestUsageAccessPermission()}
@@ -377,7 +389,7 @@ export function AppLockConsole({
                         Usage Access
                       </button>
                     )}
-                    {!nativePerms.overlay && (
+                    {nativePerms.supportsOverlay && !nativePerms.overlay && (
                       <button
                         type="button"
                         onClick={() => getAndroidBridge()?.requestOverlayPermission()}
@@ -386,7 +398,7 @@ export function AppLockConsole({
                         Overlay Lock
                       </button>
                     )}
-                    {!nativePerms.allFiles && (
+                    {nativePerms.supportsAllFiles && !nativePerms.allFiles && (
                       <button
                         type="button"
                         onClick={() => getAndroidBridge()?.requestAllFilesPermission()}
@@ -543,221 +555,305 @@ export function AppLockConsole({
             </div>
           )}
 
-          {/* 2. VIDEO LOCK SECTION */}
+          {/* 2. VIDEO LOCK SECTION — Two clean tabs: Locked & Gallery */}
           {activeScope === "video" && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold text-amber-400 font-mono-tabular">
-                  {lockedVideos.length} Videos
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowUnlockedVideoPicker((v) => !v)}
-                    className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Lock className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Gallery</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => vidDirectInputRef.current?.click()}
-                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#00E676] to-[#00BFA5] text-[#04140D] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>Add Video</span>
-                  </button>
-                </div>
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#0D111A] border border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setVideoLockTab("locked")}
+                  className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition ${
+                    videoLockTab === "locked"
+                      ? "bg-amber-500 text-[#1C0E02] shadow-md"
+                      : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Locked ({lockedVideos.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVideoLockTab("gallery")}
+                  className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition ${
+                    videoLockTab === "gallery"
+                      ? "bg-[#00E676] text-[#04140D] shadow-md"
+                      : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  <Film className="w-3.5 h-3.5" />
+                  <span>Gallery ({unlockedVideos.length})</span>
+                </button>
               </div>
 
-              {showUnlockedVideoPicker && unlockedVideos.length > 0 && (
-                <div className="hd-surface rounded-2xl border border-amber-400/30 p-3 space-y-2 max-h-56 overflow-y-auto">
-                  {unlockedVideos.map((v) => (
-                    <div
-                      key={v.id}
-                      className="flex items-center justify-between gap-3 px-2 py-1.5"
-                    >
-                      <span className="text-xs font-medium text-white truncate">
-                        {v.fileName}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => onLockVideoWithConfirm(v)}
-                        className="p-2 rounded-lg bg-amber-500/20 text-amber-300 cursor-pointer shrink-0"
-                      >
-                        <Lock className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => vidDirectInputRef.current?.click()}
+                  className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 text-[#00E676]" />
+                  <span>Add Video</span>
+                </button>
+              </div>
 
-              {lockedVideos.length === 0 ? (
-                <div className="hd-surface rounded-3xl border border-white/10 p-10 text-center">
-                  <Film className="w-8 h-8 text-slate-600 mx-auto" />
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {lockedVideos.map((v) => (
-                    <div
-                      key={v.id}
-                      className="hd-surface rounded-2xl border border-white/10 p-3 flex items-center gap-3"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onPlayVideo(v)}
-                        className="relative w-28 sm:w-36 aspect-video rounded-xl bg-black overflow-hidden shrink-0 cursor-pointer"
-                      >
-                        {v.thumbnailDataUrl ? (
-                          <img
-                            src={v.thumbnailDataUrl}
-                            alt={v.title}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center bg-slate-900 text-slate-500">
-                            <Film className="w-6 h-6" />
+              {(() => {
+                const list = videoLockTab === "locked" ? lockedVideos : unlockedVideos;
+                if (list.length === 0) {
+                  return (
+                    <div className="hd-surface rounded-3xl border border-white/10 p-10 text-center space-y-2">
+                      <Film className="w-8 h-8 text-slate-600 mx-auto" />
+                      <p className="text-xs text-slate-400 rtl-urdu">
+                        {videoLockTab === "locked"
+                          ? "ابھی کوئی ویڈیو لاک نہیں ہے۔ 'Gallery' بٹن سے کسی بھی ویڈیو کو لاک کریں۔"
+                          : "گیلری میں مزید ویڈیوز موجود نہیں ہیں۔"}
+                      </p>
+                    </div>
+                  );
+                }
+                return (
+                  <div className="space-y-2.5">
+                    {list.map((v) => {
+                      const rawThumb =
+                        v.thumbnailDataUrl ||
+                        (hasNativeAndroidLocker ? buildNativeThumbUrl(v.id, "video") || "" : "");
+                      const thumbSrc =
+                        rawThumb && !rawThumb.startsWith("data:")
+                          ? healNativeMediaUrl(v.id, rawThumb, "video") || rawThumb
+                          : rawThumb;
+                      return (
+                        <div
+                          key={v.id}
+                          className="hd-surface rounded-2xl border border-white/10 p-3 flex items-center gap-3"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onPlayVideo(v)}
+                            className="relative w-28 sm:w-36 aspect-video rounded-xl bg-black overflow-hidden shrink-0 cursor-pointer"
+                          >
+                            {thumbSrc && !brokenThumbIds.has(v.id) ? (
+                              <img
+                                src={thumbSrc}
+                                alt={v.title}
+                                loading="lazy"
+                                decoding="async"
+                                onError={() => {
+                                  setBrokenThumbIds((prev) => {
+                                    if (prev.has(v.id)) return prev;
+                                    const next = new Set(prev);
+                                    next.add(v.id);
+                                    return next;
+                                  });
+                                }}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center bg-slate-900 text-slate-500">
+                                <Film className="w-6 h-6" />
+                              </div>
+                            )}
+                            <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono-tabular text-white flex items-center gap-0.5">
+                              <Play className="w-2.5 h-2.5 fill-current" />
+                              {formatDuration(v.durationSec)}
+                            </span>
+                          </button>
+
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <p className="text-sm font-semibold text-white truncate">
+                              {v.fileName}
+                            </p>
+                            <p className="text-xs text-slate-400 font-mono-tabular truncate">
+                              {v.resolutionLabel} | {formatBytes(v.sizeBytes)} · {v.folder}
+                            </p>
                           </div>
-                        )}
-                        <span className="absolute inset-0 bg-black/25 flex items-center justify-center">
-                          <Play className="w-6 h-6 text-white fill-current" />
-                        </span>
-                      </button>
 
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <p className="text-sm font-semibold text-white truncate">
-                          {v.fileName}
-                        </p>
-                        <p className="text-xs text-slate-400 font-mono-tabular">
-                          {v.resolutionLabel} · {formatDuration(v.durationSec)} ·{" "}
-                          {formatBytes(v.sizeBytes)}
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => void onUnlockVideo(v.id)}
-                          className="p-2.5 rounded-xl bg-[#00E676]/15 hover:bg-[#00E676]/25 border border-[#00E676]/35 text-[#00E676] cursor-pointer"
-                          title="Unlock"
-                        >
-                          <LockOpen className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteVideo(v.id)}
-                          className="p-2.5 rounded-xl text-slate-400 hover:text-red-400 cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {v.isPrivate ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void onUnlockVideo(v.id)}
+                                  className="px-2.5 py-2 rounded-xl bg-[#00E676]/15 hover:bg-[#00E676]/25 border border-[#00E676]/35 text-[#00E676] text-xs font-bold flex items-center gap-1 cursor-pointer"
+                                  title="Unlock"
+                                >
+                                  <LockOpen className="w-3.5 h-3.5" />
+                                  <span className="hidden sm:inline">Unlock</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void onDeleteVideo(v.id)}
+                                  className="p-2 rounded-xl text-slate-400 hover:text-red-400 cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onLockVideoWithConfirm(v);
+                                }}
+                                className="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                                title="Lock Video"
+                              >
+                                <Lock className="w-3.5 h-3.5" />
+                                <span>Lock</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
           )}
 
-          {/* 3. PICTURE LOCK SECTION */}
+          {/* 3. PICTURE LOCK SECTION — Two clean tabs: Locked & Gallery */}
           {activeScope === "picture" && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold text-sky-400 font-mono-tabular">
-                  {lockedPictures.length} Locked
-                </span>
-                <div className="flex items-center gap-2">
-                  {canPickDirectory && !galleryPermissionGranted && onGrantDirectoryAccess && (
-                    <button
-                      type="button"
-                      onClick={() => void onGrantDirectoryAccess()}
-                      className="px-3.5 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <ImageIcon className="w-3.5 h-3.5" />
-                      <span>Allow Gallery</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => picGalleryInputRef.current?.click()}
-                    className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <ImageIcon className="w-3.5 h-3.5 text-sky-400" />
-                    <span>Gallery</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => picLockInputRef.current?.click()}
-                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#00E676] to-[#00BFA5] text-[#04140D] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Lock className="w-3.5 h-3.5" />
-                    <span>Add Photos</span>
-                  </button>
-                </div>
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#0D111A] border border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setPictureLockTab("locked")}
+                  className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition ${
+                    pictureLockTab === "locked"
+                      ? "bg-sky-400 text-[#051024] shadow-md"
+                      : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Locked ({lockedPictures.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPictureLockTab("gallery")}
+                  className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition ${
+                    pictureLockTab === "gallery"
+                      ? "bg-[#00E676] text-[#04140D] shadow-md"
+                      : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>Gallery ({unlockedPictures.length})</span>
+                </button>
               </div>
 
-              {lockedPictures.length === 0 && unlockedPictures.length === 0 ? (
-                <div className="hd-surface rounded-3xl border border-white/10 p-10 text-center">
-                  <ImageIcon className="w-8 h-8 text-slate-600 mx-auto" />
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-                  {[...lockedPictures, ...unlockedPictures].map((pic) => (
-                    <div
-                      key={pic.id}
-                      className="hd-surface rounded-2xl border border-white/10 overflow-hidden flex flex-col"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void openFullPicture(pic)}
-                        className="relative aspect-square bg-black overflow-hidden cursor-pointer"
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {canPickDirectory && !galleryPermissionGranted && onGrantDirectoryAccess && (
+                  <button
+                    type="button"
+                    onClick={() => void onGrantDirectoryAccess()}
+                    className="px-3.5 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    <span>Allow Gallery</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => picGalleryInputRef.current?.click()}
+                  className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Add Photos</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => picLockInputRef.current?.click()}
+                  className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#00E676] to-[#00BFA5] text-[#04140D] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Lock New</span>
+                </button>
+              </div>
+
+              {(() => {
+                const list = pictureLockTab === "locked" ? lockedPictures : unlockedPictures;
+                if (list.length === 0) {
+                  return (
+                    <div className="hd-surface rounded-3xl border border-white/10 p-10 text-center space-y-2">
+                      <ImageIcon className="w-8 h-8 text-slate-600 mx-auto" />
+                      <p className="text-xs text-slate-400 rtl-urdu">
+                        {pictureLockTab === "locked"
+                          ? "ابھی کوئی تصویر لاک نہیں ہے۔ 'Gallery' بٹن سے کسی بھی تصویر کو لاک کریں۔"
+                          : "گیلری میں مزید تصاویر موجود نہیں ہیں۔"}
+                      </p>
+                    </div>
+                  );
+                }
+                return (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                    {list.map((pic) => (
+                      <div
+                        key={pic.id}
+                        className="hd-surface rounded-2xl border border-white/10 overflow-hidden flex flex-col"
                       >
-                        {picThumbUrls[pic.id] ? (
-                          <img
-                            src={picThumbUrls[pic.id]}
-                            alt={pic.title}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center text-slate-500">
-                            <ImageIcon className="w-6 h-6" />
-                          </div>
-                        )}
-                      </button>
-                      <div className="p-2 flex items-center justify-between gap-1">
-                        <span className="text-[11px] font-medium text-white truncate flex-1">
-                          {pic.title}
-                        </span>
                         <button
                           type="button"
-                          onClick={() =>
-                            pic.isPrivate
-                              ? void onUnlockPicture(pic.id)
-                              : onRequestLockPicture(pic)
-                          }
-                          className={`p-1.5 rounded-lg cursor-pointer shrink-0 ${
-                            pic.isPrivate
-                              ? "bg-[#00E676]/20 text-[#00E676]"
-                              : "bg-amber-500/20 text-amber-300"
-                          }`}
+                          onClick={() => void openFullPicture(pic)}
+                          className="relative aspect-square bg-black overflow-hidden cursor-pointer"
                         >
-                          {pic.isPrivate ? (
-                            <LockOpen className="w-3.5 h-3.5" />
+                          {picThumbUrls[pic.id] && !brokenThumbIds.has(pic.id) ? (
+                            <img
+                              src={picThumbUrls[pic.id]}
+                              alt={pic.title}
+                              loading="lazy"
+                              decoding="async"
+                              onError={() => {
+                                setBrokenThumbIds((prev) => {
+                                  if (prev.has(pic.id)) return prev;
+                                  const next = new Set(prev);
+                                  next.add(pic.id);
+                                  return next;
+                                });
+                              }}
+                              className="w-full h-full object-cover"
+                            />
                           ) : (
-                            <Lock className="w-3.5 h-3.5" />
+                            <div className="w-full h-full flex items-center justify-center bg-slate-900 text-slate-500">
+                              <ImageIcon className="w-6 h-6" />
+                            </div>
                           )}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void onDeletePicture(pic.id)}
-                          className="p-1 text-slate-400 hover:text-red-400 cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="p-2 flex items-center justify-between gap-1">
+                          <span className="text-[11px] font-medium text-white truncate flex-1">
+                            {pic.title}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              pic.isPrivate
+                                ? void onUnlockPicture(pic.id)
+                                : onRequestLockPicture(pic)
+                            }
+                            className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0 ${
+                              pic.isPrivate
+                                ? "bg-[#00E676]/20 text-[#00E676]"
+                                : "bg-amber-500/20 text-amber-300"
+                            }`}
+                          >
+                            {pic.isPrivate ? (
+                              <LockOpen className="w-3 h-3" />
+                            ) : (
+                              <Lock className="w-3 h-3" />
+                            )}
+                          </button>
+                          {pic.isPrivate && (
+                            <button
+                              type="button"
+                              onClick={() => void onDeletePicture(pic.id)}
+                              className="p-1 text-slate-400 hover:text-red-400 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
           )}
         </div>

@@ -33,6 +33,7 @@ import {
   isNativeAndroidApk,
   listNativeGalleryPictures,
   listNativeGalleryVideos,
+  parseNativeLockResult,
 } from "./lib/androidBridge";
 import {
   deleteVaultPicture,
@@ -311,9 +312,9 @@ export default function App() {
     async (video: VaultVideo) => {
       const bridge = getAndroidBridge();
       if (bridge && video.nativeOriginalPath) {
-        const res = JSON.parse(
+        const res = parseNativeLockResult(
           bridge.lockMediaFile(video.nativeOriginalPath, "video")
-        ) as { ok: boolean; vaultPath?: string; streamUrl?: string };
+        );
         if (res.ok && res.vaultPath) {
           await saveVaultVideo({
             ...video,
@@ -322,7 +323,11 @@ export default function App() {
             nativeStreamUrl: res.streamUrl || video.nativeStreamUrl,
           });
           await refreshVault();
-          showNotice(`"${video.title}" گیلری سے ہٹا کر ویڈیو لاک میں محفوظ کر دی گئی!`);
+          showNotice(
+            res.deletedOriginal === false
+              ? `"${video.title}" ویڈیو لاک میں محفوظ ہو گئی!`
+              : `"${video.title}" گیلری سے ہٹا کر ویڈیو لاک میں محفوظ کر دی گئی!`
+          );
           return;
         }
       }
@@ -362,9 +367,9 @@ export default function App() {
 
       const bridge = getAndroidBridge();
       if (bridge && target.nativeVaultPath && target.nativeOriginalPath) {
-        const res = JSON.parse(
+        const res = parseNativeLockResult(
           bridge.unlockMediaFile(target.nativeVaultPath, target.nativeOriginalPath, "video")
-        ) as { ok: boolean };
+        );
         if (res.ok) {
           await saveVaultVideo({
             ...target,
@@ -402,9 +407,9 @@ export default function App() {
     async (picture: VaultPicture) => {
       const bridge = getAndroidBridge();
       if (bridge && picture.nativeOriginalPath) {
-        const res = JSON.parse(
+        const res = parseNativeLockResult(
           bridge.lockMediaFile(picture.nativeOriginalPath, "picture")
-        ) as { ok: boolean; vaultPath?: string; streamUrl?: string };
+        );
         if (res.ok && res.vaultPath) {
           await saveVaultPicture({
             ...picture,
@@ -413,7 +418,11 @@ export default function App() {
             nativeStreamUrl: res.streamUrl || picture.nativeStreamUrl,
           });
           await refreshVault();
-          showNotice(`"${picture.title}" گیلری سے ہٹا کر پکچر لاک میں محفوظ کر دی گئی!`);
+          showNotice(
+            res.deletedOriginal === false
+              ? `"${picture.title}" پکچر لاک میں محفوظ ہو گئی!`
+              : `"${picture.title}" گیلری سے ہٹا کر پکچر لاک میں محفوظ کر دی گئی!`
+          );
           return;
         }
       }
@@ -453,9 +462,9 @@ export default function App() {
 
       const bridge = getAndroidBridge();
       if (bridge && target.nativeVaultPath && target.nativeOriginalPath) {
-        const res = JSON.parse(
+        const res = parseNativeLockResult(
           bridge.unlockMediaFile(target.nativeVaultPath, target.nativeOriginalPath, "picture")
-        ) as { ok: boolean };
+        );
         if (res.ok) {
           await saveVaultPicture({
             ...target,
@@ -851,9 +860,21 @@ export default function App() {
   const syncNativeAndroidGallery = useCallback(async () => {
     if (!isNativeAndroidApk()) return;
     try {
+      const bridge = getAndroidBridge();
       const appCfg = loadLockConfigs().app;
       if (appCfg?.method === "pattern") {
-        getAndroidBridge()?.syncRawPattern(appCfg.secret);
+        bridge?.syncRawPattern(appCfg.secret);
+      }
+
+      const explicitHasPerm =
+        typeof bridge?.hasMediaPermission === "function"
+          ? Boolean(bridge.hasMediaPermission())
+          : null;
+
+      if (explicitHasPerm === false) {
+        setGalleryPermissionGranted(false);
+        setGalleryNeedsSyncPrompt(true);
+        return;
       }
 
       const [nativeVideos, nativePics, existingVideos, existingPics] = await Promise.all([
@@ -870,12 +891,25 @@ export default function App() {
         existingVideoByKey.set(v.id, v);
       }
 
+      const formatNativeRes = (w?: number, h?: number): string => {
+        const shortSide = Math.min(w || 0, h || 0);
+        const longSide = Math.max(w || 0, h || 0);
+        if (longSide >= 3800 || shortSide >= 2000) return "4K";
+        if (longSide >= 2500 || shortSide >= 1400) return "2K";
+        if (shortSide >= 1000 || longSide >= 1900) return "1080p";
+        if (shortSide >= 700 || longSide >= 1200) return "720p";
+        if (shortSide >= 460 || longSide >= 800) return "480p";
+        if (shortSide >= 340 || longSide >= 600) return "360p";
+        return "HD";
+      };
+
       for (const nv of nativeVideos) {
         const parts = nv.path.split("/").filter(Boolean);
         const folderName = parts.length >= 2 ? parts[parts.length - 2] : "Gallery";
         const expectedId = `natvid_${nv.mediaStoreId}_${nv.sizeBytes}`;
         const expectedThumb =
           nv.thumbUrl || `https://dubox-local.android/thumb?id=${nv.mediaStoreId}&type=video`;
+        const realRes = nv.width && nv.height ? formatNativeRes(nv.width, nv.height) : "HD";
         const existing =
           existingVideoByKey.get(nv.path) ||
           existingVideoByKey.get(`${nv.fileName}__${nv.sizeBytes}`) ||
@@ -884,16 +918,23 @@ export default function App() {
         if (existing) {
           const needsHeal =
             !existing.thumbnailDataUrl ||
+            existing.thumbnailDataUrl.startsWith("content://") ||
+            existing.thumbnailDataUrl.includes("dubox-local.android") ||
+            existing.thumbnailDataUrl !== expectedThumb ||
             !existing.nativeStreamUrl ||
             existing.nativeStreamUrl.startsWith("content://") ||
             existing.nativeStreamUrl !== nv.streamUrl ||
-            (existing.durationSec <= 0 && (nv.durationSec || 0) > 0);
+            (existing.durationSec <= 0 && (nv.durationSec || 0) > 0) ||
+            (existing.resolutionLabel === "HD" && realRes !== "HD");
           if (needsHeal && !existing.isPrivate) {
             await saveVaultVideo({
               ...existing,
+              width: nv.width || existing.width,
+              height: nv.height || existing.height,
+              resolutionLabel: realRes !== "HD" ? realRes : existing.resolutionLabel,
               durationSec: existing.durationSec > 0 ? existing.durationSec : nv.durationSec || 0,
               thumbnailDataUrl:
-                existing.thumbnailDataUrl && !existing.thumbnailDataUrl.startsWith("content://")
+                existing.thumbnailDataUrl && existing.thumbnailDataUrl.startsWith("data:")
                   ? existing.thumbnailDataUrl
                   : expectedThumb,
               nativeOriginalPath: nv.path || existing.nativeOriginalPath,
@@ -911,9 +952,9 @@ export default function App() {
           folder: folderName,
           durationSec: nv.durationSec || 0,
           sizeBytes: nv.sizeBytes,
-          width: 1280,
-          height: 720,
-          resolutionLabel: "HD",
+          width: nv.width || 1280,
+          height: nv.height || 720,
+          resolutionLabel: realRes,
           mimeType: nv.mimeType || "video/mp4",
           thumbnailDataUrl: expectedThumb,
           isFavorite: false,
@@ -983,7 +1024,13 @@ export default function App() {
         await saveVaultPicture(newPic);
       }
 
-      setGalleryPermissionGranted(true);
+      const hasAnyMedia = nativeVideos.length > 0 || nativePics.length > 0;
+      const permConfirmed =
+        typeof bridge?.hasMediaPermission === "function"
+          ? Boolean(bridge.hasMediaPermission())
+          : hasAnyMedia;
+      setGalleryPermissionGranted(permConfirmed);
+      setGalleryNeedsSyncPrompt(!permConfirmed);
       await refreshVault();
     } catch {
       // ignore native sync errors
@@ -1838,7 +1885,18 @@ export default function App() {
             onGrantDirectoryAccess={handleGrantDirectoryAccess}
             galleryPermissionGranted={galleryPermissionGranted}
             galleryNeedsSyncPrompt={galleryNeedsSyncPrompt}
-            onSyncSavedGallery={() => syncSavedGalleryHandles(true)}
+            onSyncSavedGallery={async () => {
+              if (isNativeAndroidApk()) {
+                const bridge = getAndroidBridge();
+                if (typeof bridge?.hasMediaPermission === "function" && !bridge.hasMediaPermission()) {
+                  bridge.requestMediaPermission?.();
+                  return;
+                }
+                await syncNativeAndroidGallery();
+                return;
+              }
+              await syncSavedGalleryHandles(true);
+            }}
             onGalleryFallbackNotice={() =>
               showNotice(
                 "تمام ویڈیوز ایک ساتھ منتخب کریں — مستقل آٹو گیلری کے لیے اوپر 'Install App' پر کلک کر کے ایپ انسٹال کریں۔"

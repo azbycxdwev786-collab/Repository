@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -23,23 +24,114 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 
-class DuboxAndroidBridge(private val context: Context) {
+class DuboxAndroidBridge(
+    private val context: Context,
+    private val localServer: LocalMediaServer? = null,
+    private val onRequestMediaPermission: (() -> Unit)? = null
+) {
 
     private val prefs = context.getSharedPreferences("dubox_locker_prefs", Context.MODE_PRIVATE)
 
     @JavascriptInterface
+    fun getLocalServerBaseUrl(): String = localServer?.baseUrl ?: ""
+
+    @JavascriptInterface
+    fun playNativeVideo(mediaStoreId: Double, path: String, mimeType: String): Boolean {
+        return try {
+            val uri = if (mediaStoreId > 0) {
+                ContentUris.withAppendedId(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    mediaStoreId.toLong()
+                )
+            } else if (path.isNotBlank()) {
+                Uri.fromFile(File(path))
+            } else {
+                return false
+            }
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, if (mimeType.isNotBlank()) mimeType else "video/*")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun declaredPermissions(): Set<String> {
+        return try {
+            val pm = context.packageManager
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+            }
+            info.requestedPermissions?.toSet() ?: emptySet()
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    @JavascriptInterface
+    fun hasMediaPermission(): Boolean {
+        return try {
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
+                    val hasVideo = context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+                    val hasImages = context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+                    val hasSelected = context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+                    hasVideo || hasImages || hasSelected
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                    val hasVideo = context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+                    val hasImages = context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+                    hasVideo || hasImages
+                }
+                else -> {
+                    context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+                }
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun requestMediaPermission() {
+        onRequestMediaPermission?.invoke()
+    }
+
+    @JavascriptInterface
     fun getPermissionStatusJson(): String {
+        val declared = declaredPermissions()
+        val supportsUsage = declared.contains(android.Manifest.permission.PACKAGE_USAGE_STATS)
+        val supportsOverlay = declared.contains(android.Manifest.permission.SYSTEM_ALERT_WINDOW)
+        val supportsAllFiles = declared.contains(android.Manifest.permission.MANAGE_EXTERNAL_STORAGE)
+
         val obj = JSONObject()
-        obj.put("usageAccess", hasUsageAccess())
-        obj.put("overlay", Settings.canDrawOverlays(context))
+        obj.put("usageAccess", if (supportsUsage) hasUsageAccess() else false)
+        obj.put("overlay", if (supportsOverlay) Settings.canDrawOverlays(context) else false)
         obj.put(
             "allFiles",
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Environment.isExternalStorageManager()
+            if (supportsAllFiles) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Environment.isExternalStorageManager()
+                } else {
+                    true
+                }
             } else {
-                true
+                false
             }
         )
+        obj.put("mediaAccess", hasMediaPermission())
+        obj.put("supportsUsageAccess", supportsUsage)
+        obj.put("supportsOverlay", supportsOverlay)
+        obj.put("supportsAllFiles", supportsAllFiles)
         return obj.toString()
     }
 
@@ -72,17 +164,21 @@ class DuboxAndroidBridge(private val context: Context) {
     @JavascriptInterface
     fun syncPatternHash(sha256Hex: String) {
         prefs.edit().putString("pattern_hash", sha256Hex).apply()
+        PatternPrefs.setPatternHash(context, sha256Hex)
     }
 
     @JavascriptInterface
     fun syncRawPattern(patternCode: String) {
         prefs.edit().putString("pattern_raw", patternCode).apply()
+        if (patternCode.isNotBlank()) {
+            PatternPrefs.setPatternHash(context, PatternPrefs.sha256(patternCode))
+        }
     }
 
     @JavascriptInterface
     fun getInstalledAppsJson(): String {
         val arr = JSONArray()
-        val lockedSet = prefs.getStringSet("locked_pkgs", emptySet()) ?: emptySet()
+        val lockedSet = PatternPrefs.getLockedPackages(context)
         try {
             val pm = context.packageManager
             val launcherIntent = Intent(Intent.ACTION_MAIN, null).apply {
@@ -136,9 +232,15 @@ class DuboxAndroidBridge(private val context: Context) {
 
     @JavascriptInterface
     fun setAppLocked(packageName: String, locked: Boolean): Boolean {
-        val next = (prefs.getStringSet("locked_pkgs", emptySet()) ?: emptySet()).toMutableSet()
-        if (locked) next.add(packageName) else next.remove(packageName)
-        prefs.edit().putStringSet("locked_pkgs", next).apply()
+        PatternPrefs.setPackageLocked(context, packageName, locked)
+        val declared = declaredPermissions()
+        if (declared.contains(android.Manifest.permission.PACKAGE_USAGE_STATS)) {
+            try {
+                AppLockerService.ensureRunning(context)
+            } catch (_: Exception) {
+                // ignore if foreground service permission isn't ready yet
+            }
+        }
         return true
     }
 
@@ -152,18 +254,46 @@ class DuboxAndroidBridge(private val context: Context) {
     fun lockMediaFile(originalPath: String, mediaType: String): String {
         return try {
             val src = File(originalPath)
-            if (!src.exists()) return ""
+            if (!src.exists()) return JSONObject().put("ok", false).toString()
             val vaultDir = File(context.filesDir, "vault/$mediaType").apply { mkdirs() }
             val dst = File(vaultDir, "${System.currentTimeMillis()}_${src.name}")
             src.copyTo(dst, overwrite = true)
             if (dst.exists() && dst.length() == src.length()) {
-                src.delete()
-                dst.absolutePath
+                val deleted = src.delete()
+                if (deleted) {
+                    try {
+                        val baseUri = if (mediaType == "video") {
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                        } else {
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                        }
+                        context.contentResolver.delete(
+                            baseUri,
+                            "${MediaStore.MediaColumns.DATA} = ?",
+                            arrayOf(originalPath)
+                        )
+                    } catch (_: Exception) {
+                        // ignore
+                    }
+                    try {
+                        MediaScannerConnection.scanFile(context, arrayOf(originalPath), null, null)
+                    } catch (_: Exception) {
+                        // ignore
+                    }
+                }
+                val encodedPath = java.net.URLEncoder.encode(dst.absolutePath, "UTF-8")
+                val base = localServer?.baseUrl?.takeIf { it.isNotEmpty() } ?: "https://dubox-local.android"
+                JSONObject()
+                    .put("ok", true)
+                    .put("deletedOriginal", deleted)
+                    .put("vaultPath", dst.absolutePath)
+                    .put("streamUrl", "$base/media?path=$encodedPath")
+                    .toString()
             } else {
-                ""
+                JSONObject().put("ok", false).toString()
             }
         } catch (_: Exception) {
-            ""
+            JSONObject().put("ok", false).toString()
         }
     }
 
@@ -171,18 +301,26 @@ class DuboxAndroidBridge(private val context: Context) {
     fun unlockMediaFile(vaultPath: String, originalPath: String, mediaType: String): String {
         return try {
             val src = File(vaultPath)
-            if (!src.exists()) return ""
+            if (!src.exists()) return JSONObject().put("ok", false).toString()
             val dst = File(originalPath)
             dst.parentFile?.mkdirs()
             src.copyTo(dst, overwrite = true)
             if (dst.exists() && dst.length() == src.length()) {
                 src.delete()
-                dst.absolutePath
+                try {
+                    MediaScannerConnection.scanFile(context, arrayOf(dst.absolutePath), null, null)
+                } catch (_: Exception) {
+                    // ignore
+                }
+                JSONObject()
+                    .put("ok", true)
+                    .put("restoredPath", dst.absolutePath)
+                    .toString()
             } else {
-                ""
+                JSONObject().put("ok", false).toString()
             }
         } catch (_: Exception) {
-            ""
+            JSONObject().put("ok", false).toString()
         }
     }
 
@@ -243,6 +381,8 @@ class DuboxAndroidBridge(private val context: Context) {
                 MediaStore.Video.Media.SIZE,
                 MediaStore.Video.Media.MIME_TYPE,
                 MediaStore.Video.Media.DURATION,
+                MediaStore.Video.Media.WIDTH,
+                MediaStore.Video.Media.HEIGHT,
                 MediaStore.Video.Media.DATA
             )
         } else {
@@ -251,35 +391,55 @@ class DuboxAndroidBridge(private val context: Context) {
                 MediaStore.Images.Media.DISPLAY_NAME,
                 MediaStore.Images.Media.SIZE,
                 MediaStore.Images.Media.MIME_TYPE,
+                MediaStore.Images.Media.WIDTH,
+                MediaStore.Images.Media.HEIGHT,
                 MediaStore.Images.Media.DATA
             )
         }
         try {
             val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
-            context.contentResolver.query(uri, projection, null, null, sortOrder)?.use { c ->
-                val idIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-                val nameIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
-                val sizeIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
-                val mimeIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+            val cursor = try {
+                context.contentResolver.query(uri, projection, null, null, sortOrder)
+            } catch (_: Exception) {
+                context.contentResolver.query(uri, projection, null, null, null)
+            }
+            cursor?.use { c ->
+                val idIdx = c.getColumnIndex(MediaStore.MediaColumns._ID)
+                val nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val sizeIdx = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val mimeIdx = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
                 val dataIdx = c.getColumnIndex(MediaStore.MediaColumns.DATA)
+                val widthIdx = c.getColumnIndex(MediaStore.MediaColumns.WIDTH)
+                val heightIdx = c.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
                 val durIdx = if (isVideo) c.getColumnIndex(MediaStore.Video.Media.DURATION) else -1
+                if (idIdx < 0) return arr.toString()
                 var count = 0
                 val typeParam = if (isVideo) "video" else "image"
                 while (c.moveToNext() && count < 2000) {
                     val id = c.getLong(idIdx)
-                    val path = if (dataIdx >= 0) (c.getString(dataIdx) ?: "") else ""
+                    val path = if (dataIdx >= 0 && !c.isNull(dataIdx)) (c.getString(dataIdx) ?: "") else ""
                     if (path.contains("/.dubox_vault/")) continue
-                    val sizeBytes = c.getLong(sizeIdx)
-                    if (sizeBytes <= 0L) continue
+                    val sizeBytes = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else 0L
+                    val fileName = if (nameIdx >= 0 && !c.isNull(nameIdx)) (c.getString(nameIdx) ?: "media") else "media"
+                    val mime = if (mimeIdx >= 0 && !c.isNull(mimeIdx)) {
+                        c.getString(mimeIdx) ?: (if (isVideo) "video/mp4" else "image/jpeg")
+                    } else {
+                        if (isVideo) "video/mp4" else "image/jpeg"
+                    }
+                    val width = if (widthIdx >= 0 && !c.isNull(widthIdx)) c.getInt(widthIdx) else 0
+                    val height = if (heightIdx >= 0 && !c.isNull(heightIdx)) c.getInt(heightIdx) else 0
                     val o = JSONObject()
                     o.put("mediaStoreId", id)
                     o.put("path", path)
-                    o.put("fileName", c.getString(nameIdx) ?: "media")
+                    o.put("fileName", fileName)
                     o.put("sizeBytes", sizeBytes)
-                    if (durIdx >= 0) o.put("durationSec", c.getLong(durIdx) / 1000.0)
-                    o.put("mimeType", c.getString(mimeIdx) ?: (if (isVideo) "video/mp4" else "image/jpeg"))
-                    o.put("streamUrl", "https://dubox-local.android/media?id=$id&type=$typeParam")
-                    o.put("thumbUrl", "https://dubox-local.android/thumb?id=$id&type=$typeParam")
+                    if (width > 0) o.put("width", width)
+                    if (height > 0) o.put("height", height)
+                    if (durIdx >= 0 && !c.isNull(durIdx)) o.put("durationSec", c.getLong(durIdx) / 1000.0)
+                    o.put("mimeType", mime)
+                    val base = localServer?.baseUrl?.takeIf { it.isNotEmpty() } ?: "https://dubox-local.android"
+                    o.put("streamUrl", "$base/media?id=$id&type=$typeParam")
+                    o.put("thumbUrl", "$base/thumb?id=$id&type=$typeParam")
                     arr.put(o)
                     count++
                 }
