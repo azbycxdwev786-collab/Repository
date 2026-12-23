@@ -643,6 +643,8 @@ export function VideoLibrary({
                       <img
                         src={video.thumbnailDataUrl}
                         alt={video.title}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover"
                         referrerPolicy="no-referrer"
                       />

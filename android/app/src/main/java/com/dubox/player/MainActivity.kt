@@ -8,11 +8,15 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.util.Size
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
@@ -30,6 +34,8 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
@@ -102,7 +108,7 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
             builtInZoomControls = false
             displayZoomControls = false
-            userAgentString = "$userAgentString DuboxPlayerAndroid/1.3"
+            userAgentString = "$userAgentString DuboxPlayerAndroid/1.4"
         }
         webView.clearCache(false)
 
@@ -114,8 +120,13 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest?
             ): WebResourceResponse? {
                 val url = request?.url ?: return super.shouldInterceptRequest(view, request)
-                if (url.host == "dubox-local.android" && url.path == "/media") {
-                    return serveLocalMediaRequest(url, request)
+                if (url.host == "dubox-local.android") {
+                    if (url.path == "/media") {
+                        return serveLocalMediaRequest(url, request)
+                    }
+                    if (url.path == "/thumb") {
+                        return serveLocalThumbRequest(url)
+                    }
                 }
                 return super.shouldInterceptRequest(view, request)
             }
@@ -269,7 +280,7 @@ class MainActivity : AppCompatActivity() {
                 mime = contentResolver.getType(contentUri)
                     ?: if (typeParam == "image") "image/jpeg" else "video/mp4"
                 val afd = contentResolver.openAssetFileDescriptor(contentUri, "r") ?: return null
-                totalLen = afd.length
+                totalLen = if (afd.length > 0L) afd.length else queryContentLength(contentUri)
                 val rawIn = afd.createInputStream()
                 if (totalLen <= 0L) {
                     val headers = mapOf(
@@ -355,6 +366,93 @@ class MainActivity : AppCompatActivity() {
 
         override fun close() {
             delegate.close()
+        }
+    }
+
+    private fun queryContentLength(uri: Uri): Long {
+        return try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !c.isNull(idx)) c.getLong(idx) else -1L
+                } else -1L
+            } ?: -1L
+        } catch (_: Exception) {
+            -1L
+        }
+    }
+
+    private fun serveLocalThumbRequest(url: Uri): WebResourceResponse? {
+        return try {
+            val idParam = url.getQueryParameter("id")?.toLongOrNull() ?: return null
+            val typeParam = url.getQueryParameter("type") ?: "video"
+            val baseUri = if (typeParam == "image") {
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            } else {
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            }
+            val contentUri = ContentUris.withAppendedId(baseUri, idParam)
+
+            var bmp: Bitmap? = null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                bmp = try {
+                    val sz = if (typeParam == "image") Size(256, 256) else Size(320, 180)
+                    contentResolver.loadThumbnail(contentUri, sz, null)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (bmp == null && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                @Suppress("DEPRECATION")
+                bmp = try {
+                    if (typeParam == "image") {
+                        MediaStore.Images.Thumbnails.getThumbnail(
+                            contentResolver,
+                            idParam,
+                            MediaStore.Images.Thumbnails.MINI_KIND,
+                            null
+                        )
+                    } else {
+                        MediaStore.Video.Thumbnails.getThumbnail(
+                            contentResolver,
+                            idParam,
+                            MediaStore.Video.Thumbnails.MINI_KIND,
+                            null
+                        )
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (bmp == null && typeParam == "video") {
+                val mmr = MediaMetadataRetriever()
+                bmp = try {
+                    mmr.setDataSource(this, contentUri)
+                    mmr.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: mmr.frameAtTime
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    try {
+                        mmr.release()
+                    } catch (_: Exception) {
+                        // ignore
+                    }
+                }
+            }
+            if (bmp == null) return null
+
+            val baos = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 72, baos)
+            val bytes = baos.toByteArray()
+            val headers = mapOf(
+                "Access-Control-Allow-Origin" to "*",
+                "Cache-Control" to "public, max-age=86400",
+                "Content-Length" to bytes.size.toString()
+            )
+            WebResourceResponse("image/jpeg", "UTF-8", 200, "OK", headers, ByteArrayInputStream(bytes))
+        } catch (_: Exception) {
+            null
         }
     }
 }

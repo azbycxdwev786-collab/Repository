@@ -34,7 +34,7 @@ function isCommandRunnable(bin: string): boolean {
  * Resolves a working ffmpeg binary:
  * 1) Uses system `ffmpeg` if installed and runnable.
  * 2) Falls back to bundled `ffmpeg-static` so Cloud Run / published containers
- *    without system ffmpeg still extract audio and dub videos seamlessly.
+ *    without system ffmpeg still extract audio, probe media, and dub videos seamlessly.
  */
 export function resolveFfmpegBin(): string {
   if (cachedFfmpegBin) return cachedFfmpegBin;
@@ -59,9 +59,11 @@ export function resolveFfmpegBin(): string {
 }
 
 /**
- * Resolves a working ffprobe binary (system first, then bundled `ffprobe-static`).
+ * Resolves system `ffprobe` when available; returns null otherwise so callers
+ * can fall back to probing with `ffmpeg -hide_banner -i` (avoiding the 336 MB
+ * cross-platform `ffprobe-static` package).
  */
-export function resolveFfprobeBin(): string {
+export function resolveFfprobeBin(): string | null {
   if (cachedFfprobeBin) return cachedFfprobeBin;
 
   if (isCommandRunnable("ffprobe")) {
@@ -69,34 +71,22 @@ export function resolveFfprobeBin(): string {
     return cachedFfprobeBin;
   }
 
-  try {
-    const staticMod = require("ffprobe-static") as { path?: string } | null;
-    const valid = staticMod?.path ? ensureExecutable(staticMod.path) : null;
-    if (valid && isCommandRunnable(valid)) {
-      cachedFfprobeBin = valid;
-      return cachedFfprobeBin;
-    }
-  } catch {
-    // ignore missing optional package
-  }
-
-  return "ffprobe";
+  return null;
 }
 
 export function getMediaBinStatus(): {
   ffmpegAvailable: boolean;
   ffprobeAvailable: boolean;
   ffmpegSource: "system" | "bundled" | "missing";
-  ffprobeSource: "system" | "bundled" | "missing";
+  ffprobeSource: "system" | "ffmpeg-fallback";
 } {
   const ff = resolveFfmpegBin();
   const fp = resolveFfprobeBin();
   const ffOk = isCommandRunnable(ff);
-  const fpOk = isCommandRunnable(fp);
   return {
     ffmpegAvailable: ffOk,
-    ffprobeAvailable: fpOk,
+    ffprobeAvailable: Boolean(fp),
     ffmpegSource: !ffOk ? "missing" : ff === "ffmpeg" ? "system" : "bundled",
-    ffprobeSource: !fpOk ? "missing" : fp === "ffprobe" ? "system" : "bundled",
+    ffprobeSource: fp ? "system" : "ffmpeg-fallback",
   };
 }

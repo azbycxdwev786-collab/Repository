@@ -297,88 +297,154 @@ export async function verifyMediaIntegrity(filePath: string): Promise<MediaInteg
     throw new Error("Downloaded file is empty or too small to be valid media.");
   }
 
-  const ffprobeOut = await new Promise<{ code: number; stdout: string; stderr: string }>(
-    (resolve) => {
-      const proc = spawn(resolveFfprobeBin(), [
-        "-v",
-        "error",
-        "-show_entries",
-        "format=duration,size,format_name:stream=index,codec_type,codec_name,channels,sample_rate,width,height,start_time",
-        "-of",
-        "json",
-        filePath,
-      ]);
-      let stdout = "";
-      let stderr = "";
-      proc.stdout.on("data", (d) => {
-        stdout += d.toString();
-      });
-      proc.stderr.on("data", (d) => {
-        stderr += d.toString();
-      });
-      proc.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
-      proc.on("error", (err) => resolve({ code: 1, stdout: "", stderr: err.message }));
-    }
-  );
+  const ffprobeBin = resolveFfprobeBin();
 
-  if (ffprobeOut.code !== 0 || !ffprobeOut.stdout.trim()) {
+  if (ffprobeBin) {
+    const ffprobeOut = await new Promise<{ code: number; stdout: string; stderr: string }>(
+      (resolve) => {
+        const proc = spawn(ffprobeBin, [
+          "-v",
+          "error",
+          "-show_entries",
+          "format=duration,size,format_name:stream=index,codec_type,codec_name,channels,sample_rate,width,height,start_time",
+          "-of",
+          "json",
+          filePath,
+        ]);
+        let stdout = "";
+        let stderr = "";
+        proc.stdout.on("data", (d) => {
+          stdout += d.toString();
+        });
+        proc.stderr.on("data", (d) => {
+          stderr += d.toString();
+        });
+        proc.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+        proc.on("error", (err) => resolve({ code: 1, stdout: "", stderr: err.message }));
+      }
+    );
+
+    if (ffprobeOut.code !== 0 || !ffprobeOut.stdout.trim()) {
+      throw new Error(
+        "Downloaded link did not produce a valid audio/video file (HTML or corrupt payload)."
+      );
+    }
+
+    const parsed = JSON.parse(ffprobeOut.stdout) as {
+      format?: { duration?: string; size?: string; format_name?: string };
+      streams?: Array<{
+        codec_type?: string;
+        codec_name?: string;
+        width?: number;
+        height?: number;
+        start_time?: string;
+      }>;
+    };
+
+    const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+    const videoStreams = streams.filter((s) => s.codec_type === "video");
+    const audioStreams = streams.filter((s) => s.codec_type === "audio");
+
+    if (videoStreams.length === 0 && audioStreams.length === 0) {
+      throw new Error("No video or audio tracks were detected inside the downloaded file.");
+    }
+
+    const firstVideo = videoStreams[0];
+    const firstAudio = audioStreams[0];
+    const vStart = Number(firstVideo?.start_time || 0);
+    const aStart = Number(firstAudio?.start_time || 0);
+    const avSyncOffsetSec =
+      firstVideo && firstAudio && Number.isFinite(vStart) && Number.isFinite(aStart)
+        ? Number(Math.abs(vStart - aStart).toFixed(3))
+        : 0;
+
+    const durationSec = Number(parsed.format?.duration || 0) || 0;
+    const width = Number(firstVideo?.width || 0) || 0;
+    const height = Number(firstVideo?.height || 0) || 0;
+    const videoCodec = firstVideo?.codec_name || "none";
+    const audioCodec = firstAudio?.codec_name || "none";
+
+    const integrityOk =
+      stat.size >= 1024 &&
+      (videoStreams.length > 0 || audioStreams.length > 0) &&
+      (durationSec > 0 || stat.size > 10000);
+
+    return {
+      integrityOk,
+      formatName: parsed.format?.format_name || "mp4",
+      sizeBytes: stat.size,
+      durationSec,
+      width,
+      height,
+      videoStreams: videoStreams.length,
+      audioStreams: audioStreams.length,
+      videoCodec,
+      audioCodec,
+      avSyncOffsetSec,
+      summary: `Verified: ${width}x${height} (${videoCodec}) · ${audioStreams.length} Audio Track(s) (${audioCodec}) · Sync Offset ${avSyncOffsetSec}s`,
+    };
+  }
+
+  // Fallback when system ffprobe is absent (e.g., published Cloud Run container):
+  // inspect stream metadata directly via bundled ffmpeg.
+  const ffmpegProbe = await new Promise<{ stderr: string }>((resolve) => {
+    const proc = spawn(resolveFfmpegBin(), ["-hide_banner", "-i", filePath]);
+    let stderr = "";
+    proc.stderr.on("data", (d) => {
+      stderr += d.toString();
+      if (stderr.length > 16000) stderr = stderr.slice(-16000);
+    });
+    proc.on("close", () => resolve({ stderr }));
+    proc.on("error", (err) => resolve({ stderr: err.message }));
+  });
+
+  const info = ffmpegProbe.stderr;
+  if (!/Input #0,/i.test(info)) {
     throw new Error(
       "Downloaded link did not produce a valid audio/video file (HTML or corrupt payload)."
     );
   }
 
-  const parsed = JSON.parse(ffprobeOut.stdout) as {
-    format?: { duration?: string; size?: string; format_name?: string };
-    streams?: Array<{
-      codec_type?: string;
-      codec_name?: string;
-      width?: number;
-      height?: number;
-      start_time?: string;
-    }>;
-  };
+  const fmtMatch = info.match(/Input #0,\s*([^,:\n]+)/i);
+  const durMatch = info.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/i);
+  const startMatch = info.match(/start:\s*([\d.]+)/i);
+  const videoLines = info.match(/Stream #\d+:\d+[^\n]*:\s*Video:\s*[^\n]+/gi) || [];
+  const audioLines = info.match(/Stream #\d+:\d+[^\n]*:\s*Audio:\s*[^\n]+/gi) || [];
 
-  const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
-  const videoStreams = streams.filter((s) => s.codec_type === "video");
-  const audioStreams = streams.filter((s) => s.codec_type === "audio");
-
-  if (videoStreams.length === 0 && audioStreams.length === 0) {
+  if (videoLines.length === 0 && audioLines.length === 0) {
     throw new Error("No video or audio tracks were detected inside the downloaded file.");
   }
 
-  const firstVideo = videoStreams[0];
-  const firstAudio = audioStreams[0];
-  const vStart = Number(firstVideo?.start_time || 0);
-  const aStart = Number(firstAudio?.start_time || 0);
-  const avSyncOffsetSec =
-    firstVideo && firstAudio && Number.isFinite(vStart) && Number.isFinite(aStart)
-      ? Number(Math.abs(vStart - aStart).toFixed(3))
-      : 0;
-
-  const durationSec = Number(parsed.format?.duration || 0) || 0;
-  const width = Number(firstVideo?.width || 0) || 0;
-  const height = Number(firstVideo?.height || 0) || 0;
-  const videoCodec = firstVideo?.codec_name || "none";
-  const audioCodec = firstAudio?.codec_name || "none";
+  const durationSec = durMatch
+    ? Number(durMatch[1]) * 3600 + Number(durMatch[2]) * 60 + Number(durMatch[3])
+    : 0;
+  const vCodecMatch = videoLines[0]?.match(/Video:\s*([a-z0-9_]+)/i);
+  const aCodecMatch = audioLines[0]?.match(/Audio:\s*([a-z0-9_]+)/i);
+  const dimMatch = videoLines[0]?.match(/\b(\d{2,5})x(\d{2,5})\b/);
+  const width = dimMatch ? Number(dimMatch[1]) : 0;
+  const height = dimMatch ? Number(dimMatch[2]) : 0;
+  const videoCodec = vCodecMatch ? vCodecMatch[1] : "none";
+  const audioCodec = aCodecMatch ? aCodecMatch[1] : "none";
+  const avSyncOffsetSec = startMatch ? Number(Math.abs(Number(startMatch[1]) || 0).toFixed(3)) : 0;
 
   const integrityOk =
     stat.size >= 1024 &&
-    (videoStreams.length > 0 || audioStreams.length > 0) &&
+    (videoLines.length > 0 || audioLines.length > 0) &&
     (durationSec > 0 || stat.size > 10000);
 
   return {
     integrityOk,
-    formatName: parsed.format?.format_name || "mp4",
+    formatName: (fmtMatch?.[1] || "mp4").trim(),
     sizeBytes: stat.size,
     durationSec,
     width,
     height,
-    videoStreams: videoStreams.length,
-    audioStreams: audioStreams.length,
+    videoStreams: videoLines.length,
+    audioStreams: audioLines.length,
     videoCodec,
     audioCodec,
     avSyncOffsetSec,
-    summary: `Verified: ${width}x${height} (${videoCodec}) · ${audioStreams.length} Audio Track(s) (${audioCodec}) · Sync Offset ${avSyncOffsetSec}s`,
+    summary: `Verified: ${width}x${height} (${videoCodec}) · ${audioLines.length} Audio Track(s) (${audioCodec}) · Sync Offset ${avSyncOffsetSec}s`,
   };
 }
 

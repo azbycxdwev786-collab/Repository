@@ -19,6 +19,35 @@ export interface NativeMediaItem {
   durationSec?: number;
   mimeType: string;
   streamUrl: string;
+  thumbUrl?: string;
+}
+
+export function healNativeMediaUrl(
+  id: string,
+  currentUrl: string | undefined,
+  mediaType: "video" | "image"
+): string | undefined {
+  if (!isNativeAndroidApk()) return currentUrl;
+  if (currentUrl && currentUrl.startsWith("https://dubox-local.android/")) {
+    return currentUrl;
+  }
+  const match = id.match(/^nat(?:vid|pic)_(\d+)_/);
+  if (match) {
+    return `https://dubox-local.android/media?id=${match[1]}&type=${mediaType}`;
+  }
+  return currentUrl;
+}
+
+export function buildNativeThumbUrl(
+  id: string,
+  mediaType: "video" | "image"
+): string | undefined {
+  if (!isNativeAndroidApk()) return undefined;
+  const match = id.match(/^nat(?:vid|pic)_(\d+)_/);
+  if (match) {
+    return `https://dubox-local.android/thumb?id=${match[1]}&type=${mediaType}`;
+  }
+  return undefined;
 }
 
 export interface DuboxAndroidLockerBridge {

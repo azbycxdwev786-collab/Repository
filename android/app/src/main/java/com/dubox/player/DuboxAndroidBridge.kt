@@ -5,16 +5,22 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Process
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Base64
 import android.webkit.JavascriptInterface
 import androidx.core.app.NotificationManagerCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 class DuboxAndroidBridge(private val context: Context) {
@@ -79,21 +85,53 @@ class DuboxAndroidBridge(private val context: Context) {
         val lockedSet = prefs.getStringSet("locked_pkgs", emptySet()) ?: emptySet()
         try {
             val pm = context.packageManager
-            val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-            for (app in apps) {
-                if (pm.getLaunchIntentForPackage(app.packageName) == null) continue
-                if (app.packageName == context.packageName) continue
-                val o = JSONObject()
-                o.put("packageName", app.packageName)
-                o.put("name", pm.getApplicationLabel(app).toString())
-                o.put("iconDataUrl", "")
-                o.put("locked", lockedSet.contains(app.packageName))
-                arr.put(o)
+            val launcherIntent = Intent(Intent.ACTION_MAIN, null).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
             }
+            val resolveList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(launcherIntent, 0)
+            }
+            val seen = HashSet<String>()
+            val items = mutableListOf<JSONObject>()
+            for (ri in resolveList) {
+                val pkg = ri.activityInfo?.packageName ?: continue
+                if (pkg == context.packageName || !seen.add(pkg)) continue
+                val label = ri.loadLabel(pm)?.toString() ?: pkg
+                val o = JSONObject()
+                o.put("packageName", pkg)
+                o.put("name", label)
+                o.put("iconDataUrl", drawableToBase64(ri.loadIcon(pm)))
+                o.put("locked", lockedSet.contains(pkg))
+                items.add(o)
+            }
+            items.sortBy { it.optString("name").lowercase() }
+            items.forEach { arr.put(it) }
         } catch (_: Exception) {
             // ignore
         }
         return arr.toString()
+    }
+
+    private fun drawableToBase64(drawable: Drawable): String {
+        return try {
+            val bmp = if (drawable is BitmapDrawable && drawable.bitmap != null) {
+                Bitmap.createScaledBitmap(drawable.bitmap, 72, 72, true)
+            } else {
+                val created = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(created)
+                drawable.setBounds(0, 0, canvas.width, canvas.height)
+                drawable.draw(canvas)
+                created
+            }
+            val baos = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.PNG, 82, baos)
+            "data:image/png;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     @JavascriptInterface
@@ -241,6 +279,7 @@ class DuboxAndroidBridge(private val context: Context) {
                     if (durIdx >= 0) o.put("durationSec", c.getLong(durIdx) / 1000.0)
                     o.put("mimeType", c.getString(mimeIdx) ?: (if (isVideo) "video/mp4" else "image/jpeg"))
                     o.put("streamUrl", "https://dubox-local.android/media?id=$id&type=$typeParam")
+                    o.put("thumbUrl", "https://dubox-local.android/thumb?id=$id&type=$typeParam")
                     arr.put(o)
                     count++
                 }

@@ -27,7 +27,9 @@ import {
   type DubbingController,
 } from "./lib/dubbingEngine";
 import {
+  buildNativeThumbUrl,
   getAndroidBridge,
+  healNativeMediaUrl,
   isNativeAndroidApk,
   listNativeGalleryPictures,
   listNativeGalleryVideos,
@@ -861,18 +863,49 @@ export default function App() {
         listVaultPictures(),
       ]);
 
-      const knownVideoPaths = new Set(
-        existingVideos.map((v) => v.nativeOriginalPath || `${v.fileName}__${v.sizeBytes}`)
-      );
+      const existingVideoByKey = new Map<string, VaultVideo>();
+      for (const v of existingVideos) {
+        if (v.nativeOriginalPath) existingVideoByKey.set(v.nativeOriginalPath, v);
+        existingVideoByKey.set(`${v.fileName}__${v.sizeBytes}`, v);
+        existingVideoByKey.set(v.id, v);
+      }
+
       for (const nv of nativeVideos) {
-        if (knownVideoPaths.has(nv.path) || knownVideoPaths.has(`${nv.fileName}__${nv.sizeBytes}`)) {
-          continue;
-        }
-        knownVideoPaths.add(nv.path);
         const parts = nv.path.split("/").filter(Boolean);
         const folderName = parts.length >= 2 ? parts[parts.length - 2] : "Gallery";
-        await saveVaultVideo({
-          id: `natvid_${nv.mediaStoreId}_${nv.sizeBytes}`,
+        const expectedId = `natvid_${nv.mediaStoreId}_${nv.sizeBytes}`;
+        const expectedThumb =
+          nv.thumbUrl || `https://dubox-local.android/thumb?id=${nv.mediaStoreId}&type=video`;
+        const existing =
+          existingVideoByKey.get(nv.path) ||
+          existingVideoByKey.get(`${nv.fileName}__${nv.sizeBytes}`) ||
+          existingVideoByKey.get(expectedId);
+
+        if (existing) {
+          const needsHeal =
+            !existing.thumbnailDataUrl ||
+            !existing.nativeStreamUrl ||
+            existing.nativeStreamUrl.startsWith("content://") ||
+            existing.nativeStreamUrl !== nv.streamUrl ||
+            (existing.durationSec <= 0 && (nv.durationSec || 0) > 0);
+          if (needsHeal && !existing.isPrivate) {
+            await saveVaultVideo({
+              ...existing,
+              durationSec: existing.durationSec > 0 ? existing.durationSec : nv.durationSec || 0,
+              thumbnailDataUrl:
+                existing.thumbnailDataUrl && !existing.thumbnailDataUrl.startsWith("content://")
+                  ? existing.thumbnailDataUrl
+                  : expectedThumb,
+              nativeOriginalPath: nv.path || existing.nativeOriginalPath,
+              nativeStreamUrl: nv.streamUrl,
+              hasBlob: true,
+            });
+          }
+          continue;
+        }
+
+        const newVideo: VaultVideo = {
+          id: expectedId,
           title: nv.fileName.replace(/\.[^/.]+$/, "") || "Video",
           fileName: nv.fileName,
           folder: folderName,
@@ -882,7 +915,7 @@ export default function App() {
           height: 720,
           resolutionLabel: "HD",
           mimeType: nv.mimeType || "video/mp4",
-          thumbnailDataUrl: "",
+          thumbnailDataUrl: expectedThumb,
           isFavorite: false,
           isPrivate: false,
           playlistNames: [],
@@ -891,31 +924,63 @@ export default function App() {
           hasBlob: true,
           nativeOriginalPath: nv.path,
           nativeStreamUrl: nv.streamUrl,
-        });
+        };
+        existingVideoByKey.set(nv.path, newVideo);
+        existingVideoByKey.set(`${nv.fileName}__${nv.sizeBytes}`, newVideo);
+        await saveVaultVideo(newVideo);
       }
 
-      const knownPicPaths = new Set(
-        existingPics.map((p) => p.nativeOriginalPath || `${p.fileName}__${p.sizeBytes}`)
-      );
+      const existingPicByKey = new Map<string, VaultPicture>();
+      for (const p of existingPics) {
+        if (p.nativeOriginalPath) existingPicByKey.set(p.nativeOriginalPath, p);
+        existingPicByKey.set(`${p.fileName}__${p.sizeBytes}`, p);
+        existingPicByKey.set(p.id, p);
+      }
+
       for (const np of nativePics) {
-        if (knownPicPaths.has(np.path) || knownPicPaths.has(`${np.fileName}__${np.sizeBytes}`)) {
+        const expectedId = `natpic_${np.mediaStoreId}_${np.sizeBytes}`;
+        const expectedThumb =
+          np.thumbUrl || `https://dubox-local.android/thumb?id=${np.mediaStoreId}&type=image`;
+        const existing =
+          existingPicByKey.get(np.path) ||
+          existingPicByKey.get(`${np.fileName}__${np.sizeBytes}`) ||
+          existingPicByKey.get(expectedId);
+
+        if (existing) {
+          const needsHeal =
+            !existing.thumbnailDataUrl ||
+            existing.thumbnailDataUrl.startsWith("content://") ||
+            !existing.nativeStreamUrl ||
+            existing.nativeStreamUrl.startsWith("content://") ||
+            existing.nativeStreamUrl !== np.streamUrl;
+          if (needsHeal && !existing.isPrivate) {
+            await saveVaultPicture({
+              ...existing,
+              thumbnailDataUrl: expectedThumb,
+              nativeOriginalPath: np.path || existing.nativeOriginalPath,
+              nativeStreamUrl: np.streamUrl,
+            });
+          }
           continue;
         }
-        knownPicPaths.add(np.path);
-        await saveVaultPicture({
-          id: `natpic_${np.mediaStoreId}_${np.sizeBytes}`,
+
+        const newPic: VaultPicture = {
+          id: expectedId,
           title: np.fileName.replace(/\.[^/.]+$/, "") || "Photo",
           fileName: np.fileName,
           sizeBytes: np.sizeBytes,
           width: 1080,
           height: 1080,
           mimeType: np.mimeType || "image/jpeg",
-          thumbnailDataUrl: np.streamUrl,
+          thumbnailDataUrl: expectedThumb,
           isPrivate: false,
           addedAt: new Date().toISOString(),
           nativeOriginalPath: np.path,
           nativeStreamUrl: np.streamUrl,
-        });
+        };
+        existingPicByKey.set(np.path, newPic);
+        existingPicByKey.set(`${np.fileName}__${np.sizeBytes}`, newPic);
+        await saveVaultPicture(newPic);
       }
 
       setGalleryPermissionGranted(true);
@@ -986,9 +1051,10 @@ export default function App() {
   const resolveVideoBlobOrStream = async (video: VaultVideo): Promise<Blob | null> => {
     const blob = await getVaultVideoBlob(video.id);
     if (blob) return blob;
-    if (video.nativeStreamUrl) {
+    const streamUrl = healNativeMediaUrl(video.id, video.nativeStreamUrl, "video");
+    if (streamUrl) {
       try {
-        const res = await fetch(video.nativeStreamUrl);
+        const res = await fetch(streamUrl);
         if (res.ok) return await res.blob();
       } catch {
         // ignore
@@ -998,10 +1064,20 @@ export default function App() {
   };
 
   const launchPlayerDirectly = async (video: VaultVideo, trackId: string | null) => {
-    if (video.nativeStreamUrl) {
+    const streamUrl = healNativeMediaUrl(video.id, video.nativeStreamUrl, "video");
+    if (streamUrl) {
       const prevUrl = playingUrl;
-      setPlayingVideo(video);
-      setPlayingUrl(video.nativeStreamUrl);
+      const healedVideo =
+        streamUrl !== video.nativeStreamUrl || !video.thumbnailDataUrl
+          ? {
+              ...video,
+              nativeStreamUrl: streamUrl,
+              thumbnailDataUrl:
+                video.thumbnailDataUrl || buildNativeThumbUrl(video.id, "video") || "",
+            }
+          : video;
+      setPlayingVideo(healedVideo);
+      setPlayingUrl(streamUrl);
       setPlayingTrackId(trackId);
       if (prevUrl && prevUrl.startsWith("blob:")) {
         setTimeout(() => URL.revokeObjectURL(prevUrl), 500);
